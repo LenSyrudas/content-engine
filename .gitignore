@@ -1,0 +1,29 @@
+node_modules/
+__pycache__/
+*.py[cod]
+.env
+.deps/
+.runtime/
+.tools/
+dist/
+release/
+diagnostics/
+tests/desktop-smoke-*/
+
+# Generated production media and installed models stay out of version control.
+productions/
+local-models/*
+!local-models/reference-model-sources.json
+!local-models/**/README.md
+.local-services/
+NVIDIA Corporation/
+content_engine/logs/
+
+# Safety net: never track model weights or rendered media anywhere in the tree.
+*.safetensors
+*.ckpt
+*.pt
+*.mp4
+*.mov
+*.wav
+*.m4v

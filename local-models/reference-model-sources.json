@@ -1,0 +1,24 @@
+{
+  "assets": [
+    {
+      "kind": "checkpoints",
+      "repository": "SG161222/Realistic_Vision_V6.0_B1_noVAE",
+      "revision": "9a857a696b9aabbf509073e0aa55ec8200b6ef7d",
+      "filename": "Realistic_Vision_V6.0_NV_B1_fp16.safetensors",
+      "license": "CreativeML OpenRAIL-M",
+      "path": "local-models\\checkpoints\\Realistic_Vision_V6.0_NV_B1_fp16.safetensors",
+      "bytes": 2132625894,
+      "sha256": "c48bfd159cd7a6507b128685e963c398fa72399cefafaf603781df50ce836cc7"
+    },
+    {
+      "kind": "vae",
+      "repository": "stabilityai/sd-vae-ft-mse-original",
+      "revision": "629b3ad3030ce36e15e70c5db7d91df0d60c627f",
+      "filename": "vae-ft-mse-840000-ema-pruned.safetensors",
+      "license": "MIT",
+      "path": "local-models\\vae\\vae-ft-mse-840000-ema-pruned.safetensors",
+      "bytes": 334641190,
+      "sha256": "735e4c3a447a3255760d7f86845f09f937809baa529c17370d83e4c3758f3c75"
+    }
+  ]
+}

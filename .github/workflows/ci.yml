@@ -1,0 +1,44 @@
+# Fast hermetic test tiers only: no repository secrets are used or required — every
+# dependency comes from the public npm registry and PyPI. Live/GPU/model-download
+# acceptance suites are intentionally not run here; see tests/README.md.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Python test dependencies
+        run: python -m pip install numpy pillow opencv-python-headless imageio-ffmpeg
+
+      - name: Expose the Python environment at .runtime\python
+        # The suites invoke the bundled runtime at .runtime\python\python.exe; on a clean
+        # checkout .runtime\ is untracked, so junction it to the provisioned interpreter.
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force .runtime | Out-Null
+          $pythonRoot = (Get-Command python).Source | Split-Path
+          New-Item -ItemType Junction -Path .runtime/python -Target $pythonRoot | Out-Null
+
+      - name: Create the scratch diagnostics directory
+        shell: pwsh
+        run: New-Item -ItemType Directory -Force diagnostics | Out-Null
+
+      - run: npm ci
+
+      - name: Fast hermetic test tiers
+        run: npm test

@@ -1,0 +1,109 @@
+{
+  "name": "content-engine-studio",
+  "version": "3.7.0",
+  "private": true,
+  "description": "Standalone five-agent cinematic content generation and studio delivery suite",
+  "author": "Content Super Project",
+  "type": "module",
+  "main": "desktop/main.cjs",
+  "scripts": {
+    "dev": "node dev.mjs",
+    "build": "vite build",
+    "preview": "vite preview",
+    "desktop": "npm run build && node desktop/launch.mjs",
+    "desktop:test": "npm run build && node tests/desktop_smoke.mjs",
+    "desktop:pack": "npm run build && node desktop/build.mjs dir",
+    "desktop:dist": "npm run build && node desktop/build.mjs all",
+    "test": "npm run test:node && npm run test:python",
+    "test:node": "node tests/autopilot_controls.mjs && node tests/managed_free_services.mjs && node tests/content_engine_integration.mjs && node tests/autonomous_workflow.mjs && node tests/review_workflow.mjs && node tests/studio_assets.mjs && node tests/reliability_workflow.mjs && node tests/delivery_workflow.mjs && node tests/custom_duration.mjs && node tests/editorial_retiming.mjs && node tests/ai_content_workflow.mjs && node tests/local_ai_workflow.mjs && node tests/free_local_provider_workflow.mjs && node --test tests/vram_profile.test.mjs",
+    "test:python": ".runtime\\python\\python.exe -m unittest discover -s tests -p \"test_*.py\""
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11",
+    "express": "^5.1.0",
+    "lucide-react": "^0.468.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^4.4.0",
+    "electron": "^45.1.0",
+    "electron-builder": "^26.18.0",
+    "vite": "^6.1.0"
+  },
+  "overrides": {
+    "minimatch": "11.0.4"
+  },
+  "build": {
+    "appId": "com.contentengine.studio",
+    "productName": "Content Engine",
+    "asar": true,
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "server/**/*",
+      "desktop/main.cjs",
+      "build/icon.png",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "content_engine",
+        "to": "engine/content_engine"
+      },
+      {
+        "from": ".deps",
+        "to": "engine/.deps"
+      },
+      {
+        "from": ".runtime/python",
+        "to": "engine/runtime/python"
+      },
+      {
+        "from": "content_engine_runner.py",
+        "to": "engine/content_engine_runner.py"
+      },
+      {
+        "from": "content_engine_backup.py",
+        "to": "engine/content_engine_backup.py"
+      },
+      {
+        "from": "content_engine_diagnostics.py",
+        "to": "engine/content_engine_diagnostics.py"
+      },
+      {
+        "from": "workflows",
+        "to": "engine/workflows"
+      },
+      {
+        "from": "comfy_extensions",
+        "to": "engine/comfy_extensions"
+      },
+      {
+        "from": "licenses",
+        "to": "engine/licenses"
+      }
+    ],
+    "win": {
+      "icon": "build/icon.ico",
+      "signtoolOptions": {
+        "signingHashAlgorithms": [
+          "sha256"
+        ]
+      }
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "artifactName": "ContentEngine-Setup-${version}.${ext}"
+    },
+    "portable": {
+      "artifactName": "ContentEngine-${version}.${ext}"
+    }
+  }
+}

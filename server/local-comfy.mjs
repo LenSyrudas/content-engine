@@ -1,0 +1,268 @@
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import net from 'node:net';
+import { cp, mkdir, readdir, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+
+const BACKENDS = new Set(['directml', 'cpu']);
+const ENDPOINT = 'http://127.0.0.1:8188';
+// ComfyUI core's VRAM mode flags are one mutually exclusive argparse group (comfy/cli_args.py),
+// so only one of them may appear on a launch command line.
+const VRAM_MODES = new Set(['--gpu-only', '--highvram', '--normalvram', '--lowvram', '--novram', '--cpu']);
+
+// EXPERIMENTAL VRAM offload presets for CONTENT_ENGINE_COMFY_VRAM_PROFILE
+// ('' | 'speed' | 'balanced' | 'quality'). Returns ONLY the extra launch flags the profile wants,
+// never duplicating a flag or a mutually exclusive VRAM mode already chosen in existingArgs.
+// Flag construction is validated by tests/vram_profile.test.mjs and a syntax check only —
+// this preset has not been verified on real GPU hardware yet. See AMD-SETUP.md
+// "VRAM & speed profiles" for the trade-offs.
+export function vramProfileArgs(profile, existingArgs = []) {
+  const plan = {
+    balanced: ['--lowvram'], // Standard ComfyUI flag: split the UNet and offload idle parts to RAM.
+    // --novram matches ComfyUI's standard --novram flag ("when lowvram isn't enough"). It cannot be
+    // combined with --lowvram (same mutually exclusive VRAM-mode group), so quality is --novram
+    // *instead of* --lowvram, plus --disable-smart-memory to push weights back to regular RAM.
+    quality: ['--novram', '--disable-smart-memory'],
+  }[String(profile ?? '').trim().toLowerCase()];
+  if (!plan) return []; // '', 'speed' and unknown values keep today's launch untouched.
+  const current = existingArgs.map((arg) => String(arg).toLowerCase());
+  const modeTaken = current.some((arg) => VRAM_MODES.has(arg));
+  return plan.filter((flag) => !current.includes(flag) && !(modeTaken && VRAM_MODES.has(flag)));
+}
+
+export function createLocalComfyManager({ engineRoot, dataRoot }) {
+  let child = null;
+  let runningBackend = null;
+  let runningVideoProfile = 'default';
+  let running = false;
+  let managed = false;
+  let starting = false;
+  let log = '';
+  let lastError = '';
+  let installations = {};
+  let checkpoints = [];
+
+  function selectedBackend() {
+    return BACKENDS.has(process.env.CONTENT_ENGINE_COMFY_DEVICE) ? process.env.CONTENT_ENGINE_COMFY_DEVICE : 'directml';
+  }
+
+  function roots() {
+    return [...new Set([
+      process.env.CONTENT_ENGINE_LOCAL_SERVICES_ROOT,
+      path.join(dataRoot, 'local-services'),
+      path.join(engineRoot, '.local-services'),
+    ].filter(Boolean).map((root) => path.resolve(root)))];
+  }
+
+  function layout(backend, root) {
+    const directml = backend === 'directml';
+    const comfyRoot = path.join(root, directml ? 'ComfyUI-DirectML' : 'ComfyUI');
+    return {
+      root,
+      comfyRoot,
+      python: path.join(root, directml ? 'comfyui-directml-venv' : 'comfyui-venv', 'Scripts', 'python.exe'),
+      entry: path.join(comfyRoot, 'main.py'),
+      sharedModels: path.join(root, 'ComfyUI', 'models'),
+    };
+  }
+
+  async function initialize() {
+    installations = {};
+    for (const backend of BACKENDS) {
+      const installation = roots().map((root) => layout(backend, root)).find((candidate) => existsSync(candidate.python) && existsSync(candidate.entry));
+      installations[backend] = installation ? { available: true, root: installation.root } : { available: false, root: null };
+    }
+    const names = new Set();
+    for (const [backend, installation] of Object.entries(installations)) {
+      if (!installation.available) continue;
+      const current = layout(backend, installation.root);
+      for (const models of [current.sharedModels, path.join(current.comfyRoot, 'models')]) {
+        try {
+          const files = await readdir(path.join(models, 'checkpoints'));
+          for (const file of files) if (/\.(safetensors|ckpt)$/i.test(file)) names.add(file);
+        } catch { /* A backend can use a custom workflow without a built-in checkpoint. */ }
+      }
+    }
+    checkpoints = [...names].sort();
+  }
+
+  function state() {
+    return {
+      selectedBackend: selectedBackend(),
+      running,
+      starting,
+      managed,
+      external: running && !managed,
+      runningBackend: runningBackend && runningVideoProfile === 'wan22' ? 'cuda' : runningBackend,
+      runningVideoProfile,
+      endpoint: ENDPOINT,
+      installations,
+      checkpoints,
+      defaultCheckpoint: checkpoints.includes('DreamShaper8_LCM.safetensors') ? 'DreamShaper8_LCM.safetensors' : checkpoints[0] || '',
+      error: lastError || null,
+      logTail: log.slice(-3000),
+    };
+  }
+
+  async function endpointReady() {
+    try {
+      const response = await fetch(`${ENDPOINT}/system_stats`, { signal: AbortSignal.timeout(1500) });
+      return response.ok;
+    } catch {
+      return false;
+    }
+  }
+
+  function capture(chunk) {
+    log = `${log}${chunk}`.slice(-40000);
+  }
+
+  function portListening() {
+    return new Promise((resolve) => {
+      const socket = net.createConnection({ host: '127.0.0.1', port: 8188 });
+      socket.setTimeout(250);
+      socket.once('connect', () => { socket.destroy(); resolve(true); });
+      socket.once('timeout', () => { socket.destroy(); resolve(false); });
+      socket.once('error', () => resolve(false));
+    });
+  }
+
+  async function stop() {
+    const current = child;
+    if (current) {
+      if (current.exitCode === null) {
+        const exited = new Promise((resolve) => current.once('exit', resolve));
+        let signalled = true;
+        if (process.platform === 'win32') signalled = spawnSync('taskkill', ['/pid', String(current.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }).status === 0;
+        else signalled = current.kill('SIGTERM');
+        await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 5000))]);
+        if (current.exitCode === null) {
+          // Keep the child handle and running state: a zombie still holds port 8188,
+          // so never claim 'stopped' when the kill did not take.
+          lastError = signalled
+            ? `ComfyUI (PID ${current.pid}) did not exit within 5 seconds; it may still hold port 8188.`
+            : `ComfyUI (PID ${current.pid}) could not be stopped.`;
+          throw new Error(lastError);
+        }
+      }
+      child = null;
+    }
+    // HTTP can reject requests while the Windows listener is still closing.
+    // Backend changes must wait for the socket itself, not only /system_stats.
+    for (let attempt = 0; managed && attempt < 50 && await portListening(); attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    running = false;
+    managed = false;
+    runningBackend = null;
+    runningVideoProfile = 'default';
+    starting = false;
+    return state();
+  }
+
+  // Concurrent start() calls share one in-flight launch instead of each spawning a
+  // server that would collide on port 8188.
+  let launching = null;
+  function start(backend = selectedBackend(), videoModel = 'auto') {
+    if (launching) return launching;
+    launching = startService(backend, videoModel).finally(() => { launching = null; });
+    return launching;
+  }
+
+  async function startService(backend, videoModel) {
+    if (!BACKENDS.has(backend)) throw new Error('Choose DirectML or CPU for the local ComfyUI backend.');
+    if (!['auto', 'ltx2b', 'ltx13b', 'wan22'].includes(videoModel)) throw new Error('Unknown local video model.');
+    const wan = videoModel === 'wan22';
+    if (wan) backend = 'directml'; // Use the managed ComfyUI installation with an isolated CUDA torch stack.
+    const videoProfile = wan || videoModel === 'ltx13b' ? videoModel : 'default';
+    if (running && runningBackend === backend && runningVideoProfile === videoProfile) return state();
+    if (child || running) await stop();
+    if (await endpointReady()) {
+      running = true;
+      managed = false;
+      runningBackend = null;
+      runningVideoProfile = videoProfile;
+      lastError = '';
+      process.env.CONTENT_ENGINE_COMFY_BASE_URL = ENDPOINT;
+      return state();
+    }
+
+    const installation = installations[backend];
+    if (!installation?.available) {
+      throw new Error(`${backend === 'directml' ? 'DirectML' : 'CPU'} ComfyUI is not installed in a recognized local-services folder. Install it there, set the local installation folder, or connect an external ComfyUI endpoint.`);
+    }
+    const current = layout(backend, installation.root);
+    if (!wan && process.env.CONTENT_ENGINE_COMFY_VIDEO_WORKFLOW) {
+      await cp(path.join(engineRoot, 'comfy_extensions', 'content_engine_ltx'), path.join(current.comfyRoot, 'custom_nodes', 'content_engine_ltx'), { recursive: true, force: true });
+    }
+    const output = path.join(dataRoot, 'comfy-output');
+    await mkdir(output, { recursive: true });
+    const args = wan ? [
+      '-c', 'import sys,runpy; sys.path[:0]=[sys.argv.pop(1),"."]; sys.argv[0]="main.py"; runpy.run_path("main.py",run_name="__main__")',
+      path.join(current.root, 'wan-cuda'), '--fp16-unet', '--disable-smart-memory',
+    ] : ['main.py', backend === 'directml' ? '--directml' : '--cpu'];
+    const adapter = process.env.CONTENT_ENGINE_DIRECTML_ADAPTER;
+    if (wan && process.env.CONTENT_ENGINE_WAN_CPU_VAE === '1') args.push('--cpu-vae');
+    if (!wan && backend === 'directml' && /^\d+$/.test(adapter)) args.push(adapter);
+    if (!wan && backend === 'directml') args.push('--use-split-cross-attention');
+    if (backend === 'directml' && videoProfile === 'ltx13b') args.push('--lowvram', '--fp32-unet');
+    if (backend === 'directml' && existsSync(current.sharedModels)) {
+      const modelConfiguration = path.join(dataRoot, 'comfy-directml-models.yaml');
+      const modelPath = current.sharedModels.replace(/\\/g, '/').replace(/'/g, "''");
+      await writeFile(modelConfiguration, `content_engine:\n  base_path: '${modelPath}'\n  checkpoints: checkpoints\n  text_encoders: text_encoders\n  diffusion_models: diffusion_models\n  vae: vae\n`);
+      args.push('--extra-model-paths-config', modelConfiguration);
+    }
+    // EXPERIMENTAL VRAM offload preset — see AMD-SETUP.md "VRAM & speed profiles". Unverified on
+    // real hardware; the default '' / 'speed' values change nothing below.
+    args.push(...vramProfileArgs(process.env.CONTENT_ENGINE_COMFY_VRAM_PROFILE, args));
+    args.push('--listen', '127.0.0.1', '--port', '8188', '--output-directory', output);
+
+    log = '';
+    lastError = '';
+    starting = true;
+    managed = true;
+    runningBackend = backend;
+    runningVideoProfile = videoProfile;
+    const launched = spawn(current.python, args, { cwd: current.comfyRoot, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    child = launched;
+    launched.stdout.on('data', capture);
+    launched.stderr.on('data', capture);
+    launched.on('error', (error) => { lastError = error.message; });
+    launched.on('exit', (code) => {
+      if (child !== launched) return;
+      child = null;
+      running = false;
+      starting = false;
+      managed = false;
+      runningBackend = null;
+      runningVideoProfile = 'default';
+      if (code) lastError = `ComfyUI stopped with code ${code}. ${log.slice(-1200)}`;
+    });
+
+    try {
+      let ready = false;
+      for (let attempt = 0; attempt < 360; attempt += 1) {
+        if (launched.exitCode !== null) throw new Error(lastError || `ComfyUI stopped with code ${launched.exitCode}.\n${log.slice(-2500)}`);
+        if (await endpointReady()) { ready = true; break; }
+        await new Promise((resolve) => setTimeout(resolve, 500));
+      }
+      if (!ready) throw new Error(`ComfyUI did not become ready.\n${log.slice(-2500)}`);
+      const cleanLog = log.replace(/\u001b\[[0-9;]*m/g, '');
+      const expectedDevice = wan ? 'Device: cuda' : backend === 'directml' ? 'Device: privateuseone' : 'Device: cpu';
+      if (!cleanLog.includes(expectedDevice)) throw new Error(`ComfyUI did not confirm ${expectedDevice}.\n${cleanLog.slice(-2500)}\n${wan ? 'Wan 2.2 needs an NVIDIA CUDA device; on AMD Radeon hardware use LTX AI video or a ROCm/Vulkan ComfyUI endpoint instead.' : ''}`);
+      running = true;
+      starting = false;
+      if (!wan) process.env.CONTENT_ENGINE_COMFY_DEVICE = backend;
+      process.env.CONTENT_ENGINE_COMFY_BASE_URL = ENDPOINT;
+      if (!process.env.CONTENT_ENGINE_COMFY_CHECKPOINT && state().defaultCheckpoint) process.env.CONTENT_ENGINE_COMFY_CHECKPOINT = state().defaultCheckpoint;
+      return state();
+    } catch (error) {
+      // The startup failure must surface even if cleanup also fails.
+      await stop().catch(() => {});
+      lastError = error.message;
+      throw error;
+    }
+  }
+
+  return { initialize, start, stop, state };
+}

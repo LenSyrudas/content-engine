@@ -1,0 +1,4 @@
+LTX Video 13B 0.9.8 is licensed under the LTXV Open Weights License 0.X.
+The complete publisher license is included in ltx-video-open-weights-0.x.txt.
+Model: https://huggingface.co/Lightricks/LTX-Video
+Checkpoint: ltxv-13b-0.9.8-distilled-fp8.safetensors
