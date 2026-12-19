@@ -2,6 +2,15 @@
 
 Content Engine is a standalone Windows desktop production suite for prompt-driven cinematic content. It is independent from PromptCut and Content Machine, with its own app identity, local workspace, API, and executables. Five specialist agents develop the brief, screenplay, shot design, sound direction, and production review.
 
+## Running the app
+
+**New here? Just run `Setup Content Engine.cmd`** (double-click it). It checks/installs Node.js 22+ and Python 3.12+ (via Windows' built-in `winget` when missing), installs Python and Node dependencies, builds the front-end, and detects your GPU to tell you which generation path fits — then prints exactly what to do next. Safe to re-run. A `setup.ps1` file contains the same logic if you prefer inspecting/running it directly.
+
+Two ways to use Content Engine after setup:
+
+- **Run from source**: `npm run dev` (browser UI) or `npm run desktop` (Electron shell).
+- **Package a standalone Windows app**: `npm run desktop:dist` produces `release\ContentEngine-Setup-<version>.exe` (and a portable `.exe`) that bundles the Python runtime, Pillow/NumPy, FFmpeg, workflows, and the LTX extension — copy that single file to another PC and run it, no other installs needed.
+
 ## Run the desktop application
 
 - This project PC: double-click `Start Content Engine.cmd` to use the existing `.local-services` models. It prefers **LTX Video 2B** as the native video model whenever it is installed — LTX runs on any supported GPU, including AMD boards where Wan 2.2 (CUDA-only) cannot. Set `CONTENT_ENGINE_PREFERRED_VIDEO_MODEL=wan22` to force Wan 2.2 on an NVIDIA PC. The alternative DirectML profile selects adapter 1 (RTX 3090 Ti on this PC), compact DreamShaper keyframes and the LTX 2B workflow. The adapter number is machine-specific; use the installer on another PC.
