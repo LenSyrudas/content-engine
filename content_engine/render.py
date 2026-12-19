@@ -453,12 +453,20 @@ class CinematicRenderer:
                 previous = joined
             filters.append(f"[{previous}]trim=duration={spec.duration},setpts=PTS-STARTPTS,fps=24,{look_filter}format=yuv420p[video]")
             filters.append(f"[{len(shots)}:a]aresample=48000[audio]")
-            # Long films can push a huge filtergraph past the Windows command-line limit;
-            # the same graph built externally stays bounded regardless of shot count.
-            filter_script_path = job_root / f"{output.stem}.filters.args"
-            filter_script_path.write_text(";".join(filters), encoding="utf-8")
+            graph = ";".join(filters)
+            # Long films can push a filtergraph past the Windows command-line limit; the same
+            # graph built externally stays bounded regardless of shot count. Only fall back to
+            # -filter_complex_script (not supported by every ffmpeg build) for genuinely large
+            # graphs - smaller ones use the universally supported inline -filter_complex.
+            if len(graph) < 24000:
+                graph_args = ["-filter_complex", graph]
+            else:
+                filter_script_path = job_root / f"{output.stem}.filters.args"
+                filter_script_path.write_text(graph, encoding="utf-8")
+                graph_args = ["-filter_complex_script", str(filter_script_path)]
             command.extend([
-                "-filter_complex_script", str(filter_script_path), "-map", "[video]", "-map", "[audio]",
+                *graph_args,
+                "-map", "[video]", "-map", "[audio]",
                 "-t", str(spec.duration), "-frames:v", str(spec.duration * 24), "-r", "24",
                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", *color_flags,
                 "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-movflags", "+faststart", str(temporary),

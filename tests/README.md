@@ -57,10 +57,13 @@ sole owner of that number; run those suites alone:
 - `ltx13b_production.mjs` keeps **7498** (`release/verify_2_9_0.py` managed_ports;
   also the suite behind `diagnostics/quality-upgrade`).
 
-## Known hermeticity issue (not fixed here)
+## Fixture-dependent test: `test_generated_series.py`
 
-`tests/test_generated_series.py:10-14` imports `produce_generated_series`,
-`apply_episode01_editorial_corrections` (and `audit_reference_state`
+`tests/test_generated_series.py` imports `produce_generated_series`,
+`apply_episode01_editorial_corrections` (and `audit_reference_state` /
 `controlled_reference_props` later) from the *productions output folder*
-`productions/The-Long-Way-Out/`. It passes when that folder exists but breaks on a clean
-checkout that does not carry those production scripts.
+`productions/The-Long-Way-Out/`. That folder is intentionally **not** committed to
+this repository (it holds generated/production media). The import is now guarded:
+when the fixture is absent the module raises `unittest.SkipTest`, so the rest of
+the suite still passes and the report shows `skipped=1` instead of erroring. When
+the folder is present (e.g. this machine's own workspace), the tests run normally.

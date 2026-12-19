@@ -10,8 +10,23 @@ PROJECT = Path(__file__).resolve().parents[1]
 SERIES = PROJECT / "productions" / "The-Long-Way-Out"
 sys.path.insert(0, str(SERIES))
 
-import produce_generated_series as production  # noqa: E402
-import apply_episode01_editorial_corrections as editorial  # noqa: E402
+try:
+    import produce_generated_series as production  # noqa: E402
+    import apply_episode01_editorial_corrections as editorial  # noqa: E402
+    FIXTURE_ERROR: Exception | None = None
+except ImportError as exc:  # pragma: no cover - depends on local fixture presence
+    production = None  # type: ignore[assignment]
+    editorial = None  # type: ignore[assignment]
+    FIXTURE_ERROR = exc
+
+
+def setUpModule() -> None:
+    if FIXTURE_ERROR is not None:
+        raise unittest.SkipTest(
+            f"Production fixture 'productions/The-Long-Way-Out' is not present in this "
+            f"checkout (it is intentionally not committed to the public repository). "
+            f"Original error: {FIXTURE_ERROR}"
+        )
 
 
 class FakeAnchorClient:
