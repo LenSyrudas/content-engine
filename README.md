@@ -12,6 +12,22 @@ Node.js, Python, Pillow, NumPy, and FFmpeg do not need to be installed separatel
 
 The supplied local build is an unsigned test build unless a signing certificate is supplied at packaging time. Windows may display an Unknown Publisher warning. Automatic updates are disabled unless valid update-server metadata is configured during packaging.
 
+## Installing on another PC (e.g. your AMD render machine)
+
+Two ways to move Content Engine onto a second computer:
+
+**Option A — copy the built app (recommended).** Run these on any machine that already has this project set up:
+
+```
+npm run desktop:dist
+```
+
+That produces `release\ContentEngine-Setup-3.7.0.exe` (installer) and `release\ContentEngine-3.7.0.exe` (portable) — a single Windows file that **bundles the Python runtime, Pillow, NumPy, FFmpeg, workflows, and the LTX extension**. Copy either one to the target PC and run it; nothing else needs installing (no Node, no Python). This is the same mechanism described at the top of this document.
+
+**Option B — clone this repository on the target PC.** Requires manual provisioning first: Node.js 22+, `npm install`, Python 3.12 at `.runtime\python` (with Pillow + NumPy), and FFmpeg via `imageio-ffmpeg` into `.deps` (see `tests/README.md` and the `ci.yml` workflow for the exact recipe). Then `npm run dev` or `npm run desktop`.
+
+On an **AMD GPU** machine, after either option, follow **[AMD-SETUP.md](AMD-SETUP.md)** to connect an external ComfyUI (Vulkan or ROCm) — the bundled DirectML/CUDA installers are not for RDNA4.
+
 ## AMD Radeon (RX 7000 / 9000 series)
 
 On AMD hardware — for example the RX 9070 XT with 16 GB — use a ComfyUI build designed for AMD (Vulkan or ROCm) as an external endpoint and point **AI provider setup** at it. The bundled DirectML installer and the CUDA-based Wan 2.2 tier are not for RDNA4: the Wan installer now detects this and fails fast with guidance instead of downloading several GB that cannot run. See **[AMD-SETUP.md](AMD-SETUP.md)** for the full walkthrough (extension install, exact model filenames, VRAM tips).
@@ -120,7 +136,31 @@ The complete local stack is Ollama Qwen3 8B for writing, ComfyUI with DreamShape
 11. A custom video workflow exported in **API format** remains supported. Workflow fields can contain `{{prompt}}`, `{{negative_prompt}}`, `{{width}}`, `{{height}}`, `{{frames}}`, `{{fps}}`, `{{steps}}`, `{{seed}}`, `{{duration}}`, `{{filename_prefix}}`, `{{reference_image}}`, `{{reference_strength}}`, `{{subject_anchor_image}}`, and `{{subject_anchor_strength}}`. A field containing only a placeholder receives its typed value; embedded placeholders receive string substitution. Each reference placeholder receives ComfyUI’s uploaded image filename only when the graph uses it. Existing single-reference nodes and custom graphs remain supported.
 12. Save any custom settings and choose ComfyUI as the image or video provider in the brief if it is not already selected. The local default endpoint starts automatically for a production. Video prompt IDs are checkpointed for resumable polling. During generation, the desktop reports actual sampler steps from ComfyUI's execution events; if that channel is unavailable, it reports elapsed time and renderer responsiveness without inventing a percentage. `CONTENT_ENGINE_COMFY_TIMEOUT` defaults to 7200 seconds for the overall shot, and `CONTENT_ENGINE_COMFY_STALL_TIMEOUT` defaults to 1800 seconds without sampler or node events after execution begins. A stall or timeout preserves the prompt checkpoint for safe resume; it does not claim that a responsive but slow renderer has crashed. Generated outputs and preserved native clips are normalized and mastered locally at 24 fps.
 
-ComfyUI, its dependencies, and models are downloaded on demand rather than bundled into the desktop executables. DreamShaper and LTX use Open RAIL-M family licenses. LTX permits commercial use subject to its restrictions, requires machine-generated-content disclosure in bot-like contexts, prohibits uses including non-consensual impersonation, and leaves output accountability with the operator. ComfyUI and model licenses, input rights, output rights, hardware requirements, and generation suitability remain the operator’s responsibility. Reference guidance improves continuity but does not guarantee identical characters, objects, or scene geometry. Local generation is not automatically cinema quality; inspect and approve every shot before delivery.
+ComfyUI, its dependencies, and models are downloaded on demand rather than bundled into the desktop executables. DreamShaper and LTX use Open RAIL-M family licenses. LTX permits commercial use subject to its restrictions, requires machine-generated-content disclosure in bot-like contexts, prohibits uses including non-consensual impersonation, and leaves output accountability with the operator. LTX-2.5 is an exception (see below): it ships under the `ltx-2.x-community-license-agreement` on its HuggingFace page — free commercial use for organizations under $10M annual revenue, with attribution and use restrictions — which is not the Open RAIL-M family license text kept for older models in `licenses/`. ComfyUI and model licenses, input rights, output rights, hardware requirements, and generation suitability remain the operator’s responsibility. Reference guidance improves continuity but does not guarantee identical characters, objects, or scene geometry. Local generation is not automatically cinema quality; inspect and approve every shot before delivery.
+
+### LTX-2.5 22B (experimental · bring-your-own-workflow)
+
+LTX-2.5 is Lightricks’ 22B-parameter joint audio-video DiT with a Gemma-4 12B text encoder — dramatically larger than the LTX Video 2B/13B tiers. It appears in **AI provider setup** under **Model to install** and in the brief’s **Local video model** list as **LTX-2.5 22B distilled (low-VRAM)**. Two caveats govern it:
+
+- **Lightricks states a 32 GB VRAM minimum** (and 100 GB of disk) for LTX-2.5. On the 16 GB cards this application targets, use the vendor’s lower-VRAM files below and expect heavy CPU offload into system RAM and materially slower renders. Nothing here is benchmarked; real throughput and even backend compatibility on a 16 GB RDNA4 card are **unverified and experimental**. LTX 2B remains the dependable default.
+- **No LTX-2.5 workflow is bundled.** The LTX-2.5 node class names come from the third-party `ComfyUI-LTXVideo` node pack and cannot be verified without running it, so this application deliberately ships no hand-authored API workflow for LTX-2.5 instead of guessing node names. Rendering requires a ComfyUI export of your own (step 4); starting a production with LTX-2.5 selected and no saved workflow fails with exactly that instruction.
+
+Setup:
+
+1. Install the **ComfyUI-LTXVideo** custom node pack from https://github.com/Lightricks/ComfyUI-LTXVideo into ComfyUI’s `custom_nodes` folder (ComfyUI Manager → Templates → search “LTX-2.5” installs the same pack), then restart ComfyUI.
+2. Download the vendor’s **Lower-VRAM model files** from [Lightricks/LTX-2.5](https://huggingface.co/Lightricks/LTX-2.5). The repository is gated behind a HuggingFace “Agree and Access” click-through, so accept the license and run `huggingface-cli login` (or download in a browser) first. Byte sizes below are the exact values from the HuggingFace tree API:
+
+   | File | Put it in | Bytes |
+   | --- | --- | --- |
+   | `ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors` | `models/diffusion_models/` | 21,504,034,224 |
+   | `gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors` | `models/text_encoders/` | 15,372,969,374 |
+   | `ltx-2.5-video-vae-conv-bf16.safetensors` | `models/vae/` | 1,452,269,922 |
+   | `ltx-2.5-audio-vae-bf16.safetensors` | `models/vae/` (LTX-2.5 has separate audio and video VAEs) | 364,866,540 |
+
+   That is about 36 GiB of files; allow roughly twice that in free space for the download cache and installed copies. The managed **LTX-2.5 22B distilled (low-VRAM)** installer stages exactly these files, but its downloader cannot authenticate to the gated repository — download the four files manually (exact names) into the folder named by `CONTENT_ENGINE_INSTALLER_CACHE` and run the installer again, and it will verify and install them from there.
+3. **Download verification for LTX-2.5 is size-only.** Lightricks publishes no SHA-256 hashes for these files, so Content Engine verifies only the exact byte sizes above and labels the result `verification: 'size-only'` in installer state and logs (fully verified files show `verification: 'sha256'`). There is no checksum proof for these downloads; that is the honest state of the published artifacts. LTX 2B/13B and Wan 2.2 keep full SHA-256 enforcement.
+4. In ComfyUI, load the official **`video_ltx2_5_i2v`** template (ComfyUI Manager → Templates → LTX-2.5). It is the closest match because Content Engine does reference/anchor-guided video; `video_ltx2_5_t2v` (text-only) and `video_ltx2_5_flf2v` (first/last frame) also exist. Keep the template pointed at the lower-VRAM files above, then use ComfyUI’s **Export (API)** feature — ordinary UI workflow JSON is not the API format — and save the exported JSON as the **Video workflow** in AI provider setup (or set `CONTENT_ENGINE_COMFY_VIDEO_WORKFLOW` to its absolute path). Workflow `{{placeholder}}` fields behave exactly as documented above.
+5. In the brief choose **AI-generated video → ComfyUI → LTX-2.5 22B distilled (low-VRAM)**. Generation dimensions remain divisible by 32 and the 24 fps frame count remains LTX’s 8n+1 requirement, exactly as for LTX 2B/13B. Start with **Draft** and short 2–5 second shots.
 
 ## Offline neural narration
 

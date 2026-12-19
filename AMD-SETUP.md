@@ -12,6 +12,7 @@ This guide covers running Content Engine on an AMD Radeon PC — for example the
 | AI keyframes (SD/SDXL checkpoints) | ✅ via **external ComfyUI built for AMD** |
 | AI video — **LTX 2B native video** | ✅ via **external ComfyUI built for AMD** |
 | AI video — LTX 13B | ⚠️ Not recommended at 16 GB VRAM; the FP32 profile does not fit. The experimental `quality` profile in [VRAM & speed profiles](#vram--speed-profiles) attempts aggressive CPU offload for exactly this case — unverified on real hardware. |
+| AI video — **LTX-2.5 22B (low-VRAM)** | ⚠️ Experimental. Lightricks states a **32 GB VRAM minimum** for LTX-2.5; on 16 GB it only fits via heavy offload and nothing is benchmarked on RDNA4. Needs the `ComfyUI-LTXVideo` pack and your own template export — see [LTX-2.5 22B](#ltx-25-22b-experimental--bring-your-own-workflow). |
 | AI video — **Wan 2.2 TI2V-5B** | ❌ Requires an NVIDIA GPU (CUDA). The installer now fails fast with this message instead of downloading ~50 GB that cannot work. |
 | One-click **Install DirectML + model** | ❌ Not for RDNA4. torch-directml is unmaintained and unreliable on RX 9000; do not use it on this hardware. |
 
@@ -47,6 +48,27 @@ then restart ComfyUI. (The managed installer does this automatically; external i
 Sources and licenses are listed in `local-models/reference-model-sources.json` and `licenses/`. Do **not** install the Wan files — that path needs CUDA.
 
 **16 GB VRAM note:** the LTX workflow loads T5 (`t5xxl_fp16`, ~9.8 GB) by default on the GPU. If ComfyUI reports out-of-memory alongside the 2B model, edit `workflows/ltx-video-api.json` and change the `CLIPLoader` node's `"device": "default"` to `"device": "cpu"` — slower prompt encoding, stable VRAM. Draft quality also now generates at the exact output aspect up to 512×288-class sizes and is the right starting point on this card. Content Engine automatically asks Ollama to unload resident LLM models before each video job so a 30B writer can't hold your VRAM hostage.
+
+### LTX-2.5 22B (experimental · bring-your-own-workflow)
+
+LTX-2.5 is a **22B-parameter joint audio-video DiT with a Gemma-4 12B text encoder** — far larger than the LTX 2B/13B tiers. Lightricks documents a **32 GB VRAM minimum** and 100 GB of disk for it. On this 16 GB VRAM + 64 GB RAM class of PC it only runs at all through heavy weight offload into system RAM, and both render speed and Vulkan/ROCm compatibility on RDNA4 are **unverified — nothing below has been benchmarked on real hardware**. Treat LTX 2B as the dependable default and LTX-2.5 as an experiment.
+
+1. Install the **ComfyUI-LTXVideo** custom node pack from https://github.com/Lightricks/ComfyUI-LTXVideo into `<ComfyUI>\custom_nodes\` (ComfyUI Manager → Templates → search “LTX-2.5” installs the same pack), then restart ComfyUI. The LTX nodes shipped in ComfyUI core are **not** enough for LTX-2.5.
+2. Download the vendor’s **Lower-VRAM model files** from [Lightricks/LTX-2.5](https://huggingface.co/Lightricks/LTX-2.5). The repository is gated behind a HuggingFace “Agree and Access” click-through — accept the LTX-2.x license and run `huggingface-cli login` or download in a browser first. Byte sizes are the exact values from the HuggingFace tree API:
+
+   | File | Put it in | Bytes |
+   | --- | --- | --- |
+   | `ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors` | `models/diffusion_models/` | 21,504,034,224 |
+   | `gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors` | `models/text_encoders/` | 15,372,969,374 |
+   | `ltx-2.5-video-vae-conv-bf16.safetensors` | `models/vae/` | 1,452,269,922 |
+   | `ltx-2.5-audio-vae-bf16.safetensors` | `models/vae/` (LTX-2.5 has a separate audio VAE) | 364,866,540 |
+
+   That is about 36 GiB of files; allow roughly twice that in free space. The managed **Model to install → LTX-2.5 22B distilled (low-VRAM)** installer stages exactly these files into the shared `models` folders, but its downloader cannot authenticate to the gated repository: download the four files manually (exact names) into the folder named by `CONTENT_ENGINE_INSTALLER_CACHE` and run the installer again so it verifies and installs them. On this guide's AMD path you can equally place them in your external ComfyUI's `models` folders by hand and skip the managed installer.
+3. **Verification is size-only for these files.** Lightricks publishes no SHA-256 hashes for LTX-2.5, so the installer checks only the exact byte sizes above and labels the state `verification: 'size-only'` (fully verified files show `verification: 'sha256'`). No checksum proof exists for these downloads — that is the honest state of the published artifacts, so compare sizes yourself if you need more assurance.
+4. Load the official **`video_ltx2_5_i2v`** template from ComfyUI's LTX-2.5 templates (`video_ltx2_5_t2v` for text-only and `video_ltx2_5_flf2v` for first/last frame also exist), keep it pointed at the lower-VRAM file names above, then use ComfyUI's **Export (API)** feature — ordinary UI workflow JSON is not the API format — and save that JSON as the app's **Video workflow** (`CONTENT_ENGINE_COMFY_VIDEO_WORKFLOW`). Content Engine ships **no** LTX-2.5 workflow of its own on purpose: the node names come from the `ComfyUI-LTXVideo` pack and cannot be verified without running it, so a production started with LTX-2.5 selected and no saved workflow fails with exactly this instruction instead of guessing.
+5. In the brief, choose **AI-generated video → ComfyUI → LTX-2.5 22B distilled (low-VRAM)**. Width and height stay divisible by 32 and the frame count stays LTX's 8n+1, exactly as for LTX 2B. Start with **Draft** and short 2–5 second shots. For an external AMD build, pass ComfyUI's stock offload flags to your own start script — `--lowvram`, or `--novram` plus `--disable-smart-memory` for the tightest fit (see [VRAM & speed profiles](#vram--speed-profiles); these flags only reach the *managed* launch through that knob).
+
+**License:** LTX-2.5 is distributed under the `ltx-2.x-community-license-agreement` shown on its HuggingFace page — free commercial use for organizations under $10M annual revenue, with attribution and use restrictions. It is **not** the Open RAIL-M family text kept for the older LTX models in `licenses/`; the LTX-2.x text is not copied into this repository, so read it on the model page before use.
 
 ## 2. Point Content Engine at it
 

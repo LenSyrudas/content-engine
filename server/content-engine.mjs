@@ -189,7 +189,9 @@ export async function registerContentEngine(app, context) {
       if (videoModel === 'wan22') return localComfy.initialize();
       process.env.CONTENT_ENGINE_COMFY_DEVICE = 'directml';
       process.env.CONTENT_ENGINE_COMFY_BASE_URL = 'http://127.0.0.1:8188';
-      process.env.CONTENT_ENGINE_COMFY_VIDEO_WORKFLOW = workflowPath;
+      // LTX-2.5 has no bundled workflow: keep the operator's own exported workflow (or leave
+      // the slot empty for their actionable setup error) instead of saving a null path.
+      if (workflowPath) process.env.CONTENT_ENGINE_COMFY_VIDEO_WORKFLOW = workflowPath;
       await localComfy.initialize();
     },
   });
@@ -403,7 +405,9 @@ export async function registerContentEngine(app, context) {
     if (endpoint !== localComfy.state().endpoint) return;
     project.progress = { stage: 'starting', percent: 1, message: `Starting local ComfyUI${spec.videoModel === 'wan22' ? ' with Wan 2.2 on CUDA' : spec.videoModel === 'ltx13b' ? ' with the 13B FP32 profile' : ''}…` };
     await saveProject(project);
-    await localComfy.start(undefined, spec.videoModel);
+    // LTX-2.5 needs no launch profile of its own (its managed launch uses the default LTX
+    // flags), and the local launcher only recognizes auto/ltx2b/ltx13b/wan22.
+    await localComfy.start(undefined, spec.videoModel === 'ltx25' ? 'auto' : spec.videoModel);
   }
 
   async function runJob({ project, phase, shotNumbers, resume }) {
@@ -453,7 +457,7 @@ export async function registerContentEngine(app, context) {
     // A resident Ollama LLM can OOM a 16 GB card before ComfyUI diffusion starts. The
     // unload is best-effort and never blocks rendering when the service is absent.
     const spec = project.spec || {};
-    if (spec.videoMode === 'ai-video' && spec.videoProvider === 'comfy' && ['ltx2b', 'ltx13b', 'wan22'].includes(spec.videoModel)) {
+    if (spec.videoMode === 'ai-video' && spec.videoProvider === 'comfy' && ['ltx2b', 'ltx13b', 'wan22', 'ltx25'].includes(spec.videoModel)) {
       await requestGpuMemoryRelease(`production ${project.id} ${phase}`);
     }
     const child = spawn(python, args, { cwd: engineRoot, windowsHide: true });
@@ -612,9 +616,9 @@ export async function registerContentEngine(app, context) {
     // LTX 2B is the default native video model: it runs on every supported GPU, including AMD
     // and Intel boards where Wan 2.2's CUDA requirement cannot be met. A manual override or a
     // saved custom workflow still wins; CONTENT_ENGINE_PREFERRED_VIDEO_MODEL accepts an explicit
-    // 'ltx2b', 'ltx13b', or 'wan22'.
+    // 'ltx2b', 'ltx13b', 'wan22', or 'ltx25'. LTX-2.5 is experimental and never auto-selected.
     const override = process.env.CONTENT_ENGINE_PREFERRED_VIDEO_MODEL;
-    if (override === 'wan22' || override === 'ltx2b' || override === 'ltx13b') return override;
+    if (override === 'wan22' || override === 'ltx2b' || override === 'ltx13b' || override === 'ltx25') return override;
     const workflow = (process.env.CONTENT_ENGINE_COMFY_VIDEO_WORKFLOW || '').toLowerCase();
     if (workflow.includes('ltx')) return workflow.includes('13b') ? 'ltx13b' : 'ltx2b';
     if (models.ltx2b?.installed) return 'ltx2b';
@@ -652,7 +656,7 @@ export async function registerContentEngine(app, context) {
       localVideoModels,
       videoProvider: runwayConfigured ? 'Runway' : comfyVideo ? 'ComfyUI' : null,
       videoModel: runwayConfigured ? (process.env.CONTENT_ENGINE_VIDEO_MODEL || 'gen4.5') : comfyVideo
-        ? ({ wan22: localVideoModels.wan22?.label, ltx13b: localVideoModels.ltx13b?.label }[preferredVideoModel] || LTX_MODEL_LABEL)
+        ? ({ wan22: localVideoModels.wan22?.label, ltx13b: localVideoModels.ltx13b?.label, ltx25: localVideoModels.ltx25?.label }[preferredVideoModel] || LTX_MODEL_LABEL)
         : null,
       audioConfigured: Boolean(process.env.CONTENT_ENGINE_AUDIO_API_KEY || cloudLlmKey),
       audioProvider: (process.env.CONTENT_ENGINE_AUDIO_BASE_URL || '').replace(/\/+$/, '') === KOKORO_ENDPOINT ? 'Kokoro · local' : null,
@@ -932,11 +936,14 @@ export async function registerContentEngine(app, context) {
       if (!Number.isSafeInteger(spec.duration) || spec.duration < 1) return res.status(400).json({ error: 'Enter a whole number of seconds, at least 1. There is no fixed duration ceiling; disk space, render time, and provider budget still apply.' });
       if (!['cinematic', 'noir', 'documentary', 'futuristic', 'dreamlike', 'minimal', 'vibrant'].includes(spec.style)) return res.status(400).json({ error: 'Choose a supported visual style.' });
       if (!['draft', 'cinema'].includes(spec.quality)) return res.status(400).json({ error: 'Choose draft or cinema quality.' });
-      if (!['auto', 'ltx2b', 'ltx13b', 'wan22'].includes(spec.videoModel)) return res.status(400).json({ error: 'Choose automatic, LTX Video 2B, LTX Video 13B or Wan 2.2.' });
+      if (!['auto', 'ltx2b', 'ltx13b', 'wan22', 'ltx25'].includes(spec.videoModel)) return res.status(400).json({ error: 'Choose automatic, LTX Video 2B, LTX Video 13B, Wan 2.2 or LTX-2.5.' });
       if (spec.videoMode === 'ai-video' && spec.videoProvider === 'comfy') {
         if (spec.videoModel === 'auto' && !process.env.CONTENT_ENGINE_COMFY_VIDEO_WORKFLOW) {
           const preferred = resolvePreferredVideoModel();
           if (preferred !== 'auto') spec.videoModel = preferred;
+        }
+        if (spec.videoModel === 'ltx25' && !process.env.CONTENT_ENGINE_COMFY_VIDEO_WORKFLOW) {
+          return res.status(400).json({ error: 'LTX-2.5 ships no bundled workflow. Load the video_ltx2_5_i2v template in ComfyUI with the ComfyUI-LTXVideo node pack, export it in API format, and save it as the video workflow in AI provider setup before starting this production.' });
         }
         if (spec.videoModel === 'wan22') {
           const { preferredWriter, availableModels, visionModel } = localOllama.state();

@@ -13,6 +13,12 @@ const TEXT_ENCODER = {
   sha256: '6E480B09FAE049A72D2A8C5FBCCB8D3E92FEBEB233BBE9DFE7256958A9167635',
   url: 'https://huggingface.co/Comfy-Org/Mochi-Preview/resolve/main/split_files/text_encoders/t5xxl_fp16.safetensors',
 };
+// Entries with a published SHA-256 are verified by hash and size. LTX-2.5 has no published
+// hashes, so those downloads (sha256: null) fall back to exact-size verification and are
+// labeled 'size-only' in installer state and logs instead of silently claiming checksum proof.
+export function verificationMode(item) {
+  return item.sha256 ? 'sha256' : 'size-only';
+}
 export const LTX_MODELS = {
   ltx2b: {
     label: 'LTX Video 2B 0.9.5', checkpoint: 'ltx-video-2b-v0.9.5.safetensors',
@@ -32,9 +38,40 @@ export const LTX_MODELS = {
       url: 'https://huggingface.co/Lightricks/LTX-Video/resolve/main/ltxv-13b-0.9.8-distilled-fp8.safetensors',
     }, TEXT_ENCODER],
   },
+  // LTX-2.5 is a 22B joint audio-video DiT with a Gemma-4 12B text encoder — far larger than
+  // LTX 2B/13B. Lightricks documents a 32 GB VRAM minimum; these "ConvRot INT8 / conv VAE"
+  // lower-VRAM files are the vendor's own reduced-footprint set, still experimental on the
+  // 16 GB cards this app targets. Byte sizes are the exact values from the Lightricks/LTX-2.5
+  // HuggingFace tree; the vendor publishes no SHA-256 hashes and the repo is gated behind a
+  // HuggingFace "Agree and Access" click-through, so the managed downloader may need a manual
+  // browser/huggingface-cli download into CONTENT_ENGINE_INSTALLER_CACHE first. No bundled
+  // workflow ships (node class names are unverifiable without the ComfyUI-LTXVideo pack):
+  // load the official video_ltx2_5_i2v ComfyUI template and save its Export (API) output as
+  // the video workflow. Requires the ComfyUI-LTXVideo custom node pack.
+  ltx25: {
+    label: 'LTX-2.5 22B distilled (low-VRAM)', checkpoint: null,
+    workflow: null, license: null,
+    downloads: [{
+      name: 'ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors', folder: 'diffusion_models', bytes: 21504034224,
+      sha256: null,
+      url: 'https://huggingface.co/Lightricks/LTX-2.5/resolve/main/diffusion_models/ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors',
+    }, {
+      name: 'gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors', folder: 'text_encoders', bytes: 15372969374,
+      sha256: null,
+      url: 'https://huggingface.co/Lightricks/LTX-2.5/resolve/main/text_encoders/gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors',
+    }, {
+      name: 'ltx-2.5-video-vae-conv-bf16.safetensors', folder: 'vae', bytes: 1452269922,
+      sha256: null,
+      url: 'https://huggingface.co/Lightricks/LTX-2.5/resolve/main/vae/ltx-2.5-video-vae-conv-bf16.safetensors',
+    }, {
+      name: 'ltx-2.5-audio-vae-bf16.safetensors', folder: 'vae', bytes: 364866540,
+      sha256: null,
+      url: 'https://huggingface.co/Lightricks/LTX-2.5/resolve/main/vae/ltx-2.5-audio-vae-bf16.safetensors',
+    }],
+  },
 };
 export const LTX_MODEL_LABEL = LTX_MODELS.ltx2b.label;
-const VIDEO_MODELS = {
+export const VIDEO_MODELS = {
   ...LTX_MODELS,
   wan22: {
     label: 'Wan 2.2 TI2V-5B', checkpoint: 'wan2.2_ti2v_5B_fp16.safetensors',
@@ -122,7 +159,8 @@ export function createLocalVideoInstaller({ dataRoot, engineRoot, beforeInstall,
   async function verified(target, item) {
     try {
       const info = await stat(target);
-      return info.size === item.bytes && await sha256(target) === item.sha256;
+      if (info.size !== item.bytes) return false;
+      return verificationMode(item) === 'size-only' || await sha256(target) === item.sha256;
     } catch (error) {
       if (cancelled) throw error;
       return false;
@@ -157,7 +195,7 @@ export function createLocalVideoInstaller({ dataRoot, engineRoot, beforeInstall,
     await mkdir(cacheRoot, { recursive: true });
     const target = path.join(cacheRoot, item.name);
     if (await verified(target, item)) {
-      update('working', 8 + (completedBytes + item.bytes) / job.totalBytes * 76, 'Model verification', `${item.name} is already downloaded and verified.`, fileStatus(item.name, { status: 'verified', receivedBytes: item.bytes, totalBytes: item.bytes, sha256: item.sha256 }));
+      update('working', 8 + (completedBytes + item.bytes) / job.totalBytes * 76, 'Model verification', `${item.name} is already downloaded and verified.`, fileStatus(item.name, { status: 'verified', receivedBytes: item.bytes, totalBytes: item.bytes, sha256: item.sha256, verification: verificationMode(item) }));
       return target;
     }
 
@@ -209,11 +247,13 @@ export function createLocalVideoInstaller({ dataRoot, engineRoot, beforeInstall,
     await pipeline(source, createWriteStream(partial, { flags: received ? 'a' : 'w' }));
     assertActive();
     if (received !== item.bytes) throw new Error(`Incomplete download for ${item.name}: ${received} of ${item.bytes} bytes. Run installation again to resume.`);
-    update('working', 8 + (completedBytes + item.bytes) / job.totalBytes * 76, 'Checksum verification', `Verifying the complete SHA-256 checksum for ${item.name}…`, { receivedBytes: completedBytes + item.bytes });
-    const actual = await sha256(partial);
-    if (actual !== item.sha256) throw new Error(`Checksum mismatch for ${item.name}. Expected ${item.sha256}, received ${actual}. The unverified file was not installed.`);
+    const mode = verificationMode(item);
+    update('working', 8 + (completedBytes + item.bytes) / job.totalBytes * 76, mode === 'sha256' ? 'Checksum verification' : 'Size verification',
+      mode === 'sha256' ? `Verifying the complete SHA-256 checksum for ${item.name}…` : `Verifying the exact byte size of ${item.name}… (size-only verification: no published SHA-256 for this file)`, { receivedBytes: completedBytes + item.bytes });
+    const actual = mode === 'sha256' ? await sha256(partial) : null;
+    if (mode === 'sha256' && actual !== item.sha256) throw new Error(`Checksum mismatch for ${item.name}. Expected ${item.sha256}, received ${actual}. The unverified file was not installed.`);
     await rename(partial, target);
-    update('working', 8 + (completedBytes + item.bytes) / job.totalBytes * 76, 'Model verification', `${item.name} passed checksum verification.`, fileStatus(item.name, { status: 'verified', receivedBytes: item.bytes, totalBytes: item.bytes, sha256: actual }));
+    update('working', 8 + (completedBytes + item.bytes) / job.totalBytes * 76, 'Model verification', mode === 'sha256' ? `${item.name} passed checksum verification.` : `${item.name} passed size-only verification (no published SHA-256).`, fileStatus(item.name, { status: 'verified', receivedBytes: item.bytes, totalBytes: item.bytes, sha256: actual, verification: mode }));
     return target;
   }
 
@@ -225,7 +265,7 @@ export function createLocalVideoInstaller({ dataRoot, engineRoot, beforeInstall,
     await copyFile(source, temporary);
     if (!await verified(temporary, item)) {
       await rm(temporary, { force: true });
-      throw new Error(`The installed copy of ${item.name} failed checksum verification.`);
+      throw new Error(`The installed copy of ${item.name} failed ${verificationMode(item) === 'sha256' ? 'checksum' : 'size-only'} verification.`);
     }
     await rename(temporary, target);
   }
@@ -323,25 +363,33 @@ export function createLocalVideoInstaller({ dataRoot, engineRoot, beforeInstall,
         await rm(downloaded, { force: true });
         capture(`Removed the verified install cache copy ${downloaded} (${(item.bytes / 1024 ** 3).toFixed(2)} GB); the verified model is installed in ${target}.`);
       }
-      update('working', 90, 'Model installation', `${item.name} verified.`, fileStatus(item.name, { status: 'verified', receivedBytes: item.bytes, totalBytes: item.bytes, sha256: item.sha256 }));
+      update('working', 90, 'Model installation', `${item.name} verified.`, fileStatus(item.name, { status: 'verified', receivedBytes: item.bytes, totalBytes: item.bytes, sha256: item.sha256, verification: verificationMode(item) }));
       update('working', 86 + completedBytes / job.totalBytes * 5, 'Model installation', `${item.name} is installed and verified.`);
     }
-    let workflowPath = path.join(engineRoot, 'workflows', profile.workflow);
+    let workflowPath = profile.workflow ? path.join(engineRoot, 'workflows', profile.workflow) : null;
     if (videoModel !== 'wan22') {
       update('working', 92, 'DirectML compatibility', 'Installing the native LTX decoder and verified compatibility patches…');
       await patchCoordinates(comfyRoot);
       if (videoModel === 'ltx13b') await patchDirectml13b(comfyRoot);
       await cp(path.join(engineRoot, 'comfy_extensions', 'content_engine_ltx'), path.join(comfyRoot, 'custom_nodes', 'content_engine_ltx'), { recursive: true, force: true });
-      const saved = path.join(dataRoot, 'comfy-video-workflow.json');
-      await copyFile(workflowPath, saved);
-      workflowPath = saved;
+      if (workflowPath) {
+        const saved = path.join(dataRoot, 'comfy-video-workflow.json');
+        await copyFile(workflowPath, saved);
+        workflowPath = saved;
+      } else {
+        capture(`${profile.label} ships no bundled workflow: load the video_ltx2_5_i2v ComfyUI template (ComfyUI-LTXVideo node pack), export it in API format, and save it as the video workflow before rendering.`);
+      }
     }
-    const licenseRoot = path.join(sharedModels, 'licenses');
-    await mkdir(licenseRoot, { recursive: true });
-    await copyFile(path.join(engineRoot, 'licenses', profile.license), path.join(licenseRoot, profile.license));
+    if (profile.license) {
+      const licenseRoot = path.join(sharedModels, 'licenses');
+      await mkdir(licenseRoot, { recursive: true });
+      await copyFile(path.join(engineRoot, 'licenses', profile.license), path.join(licenseRoot, profile.license));
+    } else {
+      capture(`${profile.label} ships no local license text; it is distributed under the LTX-2.x community license on its HuggingFace page (see README licensing notes).`);
+    }
     assertActive();
     if (onInstalled) await onInstalled({ workflowPath, videoModel, model: profile.label, checkpoint: profile.checkpoint, targetRoot });
-    update('ready', 100, 'Ready', `${profile.label} is verified and ready for text-to-video and reference-guided moving shots.`, {
+    update('ready', 100, 'Ready', `${profile.label} is verified and ready for text-to-video and reference-guided moving shots.${workflowPath ? '' : ' It renders with a ComfyUI workflow of your own: export the video_ltx2_5_i2v template in API format and save it as the video workflow.'}`, {
       targetRoot, workflowPath, videoModel, model: profile.label, checkpoint: profile.checkpoint,
       completedAt: new Date().toISOString(), receivedBytes: null, totalBytes: job.totalBytes,
     });
@@ -350,7 +398,7 @@ export function createLocalVideoInstaller({ dataRoot, engineRoot, beforeInstall,
   function start(videoModel = 'ltx2b') {
     if (['working', 'cancelling'].includes(job.status)) return state();
     if (!Object.hasOwn(VIDEO_MODELS, videoModel)) {
-      update('error', 0, 'Unknown model', 'Choose LTX Video 2B, LTX Video 13B or Wan 2.2.', { error: 'Unknown local video model.' });
+      update('error', 0, 'Unknown model', 'Choose LTX Video 2B, LTX Video 13B, Wan 2.2 or LTX-2.5.', { error: 'Unknown local video model.' });
       return state();
     }
     const profile = VIDEO_MODELS[videoModel];

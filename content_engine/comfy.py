@@ -429,11 +429,19 @@ class ComfyUIClient:
         if not self.enabled:
             raise ComfyUIError("Configure ComfyUI in AI provider setup before generating local AI video.")
         packaged_workflows = {"ltx2b": "ltx-video-api.json", "ltx13b": "ltx-video-13b-api.json", "wan22": "wan22-ti2v-5b-api.json"}
-        if video_model != "auto" and video_model not in packaged_workflows:
-            raise ComfyUIError("Choose automatic, LTX Video 2B, LTX Video 13B, or Wan 2.2 TI2V-5B.")
-        if video_model == "auto":
+        if video_model != "auto" and video_model != "ltx25" and video_model not in packaged_workflows:
+            raise ComfyUIError("Choose automatic, LTX Video 2B, LTX Video 13B, Wan 2.2 TI2V-5B, or LTX-2.5 22B.")
+        if video_model in ("auto", "ltx25"):
+            # LTX-2.5 (ComfyUI-LTXVideo node pack) ships no verifiable bundled API workflow, so
+            # it renders with the operator-supplied export exactly like automatic selection.
             workflow_path = os.environ.get("CONTENT_ENGINE_COMFY_VIDEO_WORKFLOW", "")
             if not workflow_path:
+                if video_model == "ltx25":
+                    raise ComfyUIError(
+                        "LTX-2.5 ships no bundled workflow. Load the video_ltx2_5_i2v template in ComfyUI "
+                        "(ComfyUI-LTXVideo node pack), export it in API format, and set "
+                        "CONTENT_ENGINE_COMFY_VIDEO_WORKFLOW to that file before generating local AI video."
+                    )
                 raise ComfyUIError("Save a ComfyUI video API workflow before choosing local AI video.")
         else:
             workflow_path = str(Path(__file__).resolve().parents[1] / "workflows" / packaged_workflows[video_model])
@@ -513,7 +521,7 @@ class ComfyUIClient:
         self._download(item, target)
         return {
             "taskId": item["filename"], "provider": "ComfyUI",
-            "model": "Wan 2.2 TI2V-5B" if is_wan else "LTX Video 13B 0.9.8 distilled" if is_ltx13b else "LTX Video 2B 0.9.5" if is_ltx else "Custom API workflow",
+            "model": "Wan 2.2 TI2V-5B" if is_wan else "LTX-2.5 22B (user workflow)" if video_model == "ltx25" else "LTX Video 13B 0.9.8 distilled" if is_ltx13b else "LTX Video 2B 0.9.5" if is_ltx else "Custom API workflow",
             "providerSeconds": duration, "generationWidth": width, "generationHeight": height,
             "generationFrames": frames, "generationFps": 24, "diffusionSteps": steps,
             "motionContextFrames": motion_context_frames,
