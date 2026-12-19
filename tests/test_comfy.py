@@ -94,8 +94,8 @@ class ComfyClientTests(unittest.TestCase):
             "CONTENT_ENGINE_COMFY_VIDEO_WORKFLOW": str(PROJECT / "workflows" / "ltx-video-api.json"),
             "CONTENT_ENGINE_COMFY_POLL_INTERVAL": "0",
             "CONTENT_ENGINE_COMFY_TIMEOUT": "5",
-            "CONTENT_MACHINE_LLM_API_KEY": "",
-            "CONTENT_MACHINE_IMAGE_API_KEY": "",
+            "CONTENT_MACHINE_LLM_BASE_URL": "",
+            "CONTENT_ENGINE_LOCAL_VOICE_BASE_URL": "",
             "CONTENT_ENGINE_LOCAL_VOICE_BASE_URL": "",
         }
 

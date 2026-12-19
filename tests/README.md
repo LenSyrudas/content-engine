@@ -4,19 +4,24 @@
 
 - `npm test` — the fast, hermetic tiers only: `npm run test:node && npm run test:python`.
 - `npm run test:node` — the curated offline Node suites (no GPU, no live/local model
-  services, no multi-GB installs, no provider credentials). In order:
+  services, no multi-GB installs, no remote providers). In order:
   `autopilot_controls.mjs`, `managed_free_services.mjs`, `content_engine_integration.mjs`,
   `autonomous_workflow.mjs`, `review_workflow.mjs`, `studio_assets.mjs`,
   `reliability_workflow.mjs`, `delivery_workflow.mjs`, `custom_duration.mjs`,
-  `editorial_retiming.mjs`, `ai_content_workflow.mjs`, `free_local_provider_workflow.mjs`.
+  `editorial_retiming.mjs`, `ai_content_workflow.mjs`, `local_ai_workflow.mjs`,
+  `free_local_provider_workflow.mjs`, then `node --test tests/vram_profile.test.mjs`.
 - `npm run test:python` — the full unittest tier:
   `.runtime\python\python.exe -m unittest discover -s tests -p "test_*.py"` (119 tests).
   Windows note: the interpreter path must use backslashes — cmd.exe does not resolve
   `.runtime/python/python.exe`. The bundled runtime in `.runtime/python` is required.
 
 Every Node suite in `test:node` was verified on this machine to be offline and fast
-(0.1 s–27 s each, ~2.5 min total); all spawn only `server/index.mjs` with empty API keys,
-in-process mock providers, or direct module unit tests.
+(0.1 s–27 s each, ~2.5 min total); all spawn only `server/index.mjs` with explicitly
+cleared local model endpoints, in-process mock loopback services, or direct module
+unit tests. Content Engine is local-only: the mock services implement the **local**
+Ollama `chat/completions`, Kokoro `/synthesize`, and ComfyUI API contracts, and the
+suites assert that no request ever carries credentials and that remote endpoints are
+rejected.
 
 ## Excluded from `npm test`, and why
 
@@ -38,10 +43,13 @@ downloads, GPU runtimes, or long soaks — they stay runnable individually:
 - `managed_local_runtime.mjs`, `managed_studio_*.py`, `managed_*_acceptance.py` —
   managed-service acceptance suites with real installs/renders.
 - `autopilot.mjs` — unbounded continuous-production run.
-- `local_ai_workflow.mjs` — currently FAILS on this machine (mock-video request contract
-  mismatch at `tests/local_ai_workflow.mjs:197`), and `free_local_provider_workflow.mjs`
-  and `managed_free_services.mjs` are included in `test:node` because they were verified
-  to be fully mock-backed and fast.
+
+`ai_content_workflow.mjs` (settings surface: loopback-only endpoints, ignored legacy
+credential payloads, and a complete zero-install offline production), `local_ai_workflow.mjs`
+(mocked ComfyUI image/video + local voice end to end), `free_local_provider_workflow.mjs`
+(mocked loopback Ollama writing + Kokoro narration for all five agents), and
+`managed_free_services.mjs` are included in `test:node` because they are fully
+mock-backed and fast.
 
 ## Port policy
 

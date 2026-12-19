@@ -11,7 +11,7 @@ const api = `http://127.0.0.1:${port}`;
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const server = spawn(process.execPath, ['server/index.mjs'], {
   cwd: root,
-  env: { ...process.env, CONTENT_ENGINE_DATA_DIR: dataDir, CONTENT_ENGINE_API_PORT: String(port), CONTENT_MACHINE_LLM_API_KEY: '', CONTENT_MACHINE_IMAGE_API_KEY: '' },
+  env: { ...process.env, CONTENT_ENGINE_DATA_DIR: dataDir, CONTENT_ENGINE_API_PORT: String(port), CONTENT_MACHINE_LLM_BASE_URL: '', CONTENT_ENGINE_LOCAL_VOICE_BASE_URL: '' },
   stdio: ['ignore', 'pipe', 'pipe'],
 });
 let logs = '';
@@ -47,7 +47,7 @@ try {
     creativeDirection: 'Hopeful science fiction with ocean imagery', reviewMode: true,
     contentType: 'commercial', aspectRatio: '16:9', duration: 1, style: 'noir',
     audience: 'This audience can be replaced autonomously', quality: 'draft',
-    useAiImages: false, videoMode: 'local', videoProvider: 'runway', videoModel: 'auto',
+    useAiImages: false, videoMode: 'local', videoProvider: 'comfy', videoModel: 'auto',
     continuityBible: 'Keep the same original protagonist', referenceStrength: 0.65,
     subjectAnchorStrength: 0.25, seamBlending: false,
   });
@@ -60,7 +60,7 @@ try {
   if (project.status !== 'completed') throw new Error(JSON.stringify(project));
   if (project.package.agents.length !== 5 || project.package.shots.length !== 1) throw new Error('Autonomous production did not complete the five-agent handoff.');
   if (!project.spec.autonomous || project.spec.prompt.length < 40 || project.spec.prompt.includes('must not bypass')) throw new Error('An original autonomous prompt was not generated.');
-  if (project.spec.duration !== 1 || project.spec.aspectRatio !== '16:9' || project.spec.quality !== 'draft' || project.spec.videoMode !== 'local' || project.spec.videoProvider !== 'runway' || project.spec.videoModel !== 'auto' || project.spec.referenceStrength !== 0.65 || project.spec.subjectAnchorStrength !== 0.25 || project.spec.continuityBible !== 'Keep the same original protagonist') throw new Error(`Autonomy changed protected resource settings: ${JSON.stringify(project.spec)}`);
+  if (project.spec.duration !== 1 || project.spec.aspectRatio !== '16:9' || project.spec.quality !== 'draft' || project.spec.videoMode !== 'local' || project.spec.videoProvider !== 'comfy' || project.spec.videoModel !== 'auto' || project.spec.referenceStrength !== 0.65 || project.spec.subjectAnchorStrength !== 0.25 || project.spec.continuityBible !== 'Keep the same original protagonist') throw new Error(`Autonomy changed protected resource settings: ${JSON.stringify(project.spec)}`);
   if (!project.spec.creativeDirection.includes('ocean imagery') || project.package.autonomy?.source !== 'Local intelligence' || project.package.autonomy?.concept?.prompt !== project.spec.prompt) throw new Error('Autonomous provenance is incomplete.');
   if (project.studioApproval !== null) throw new Error('Autonomous production incorrectly recorded human release approval.');
   const briefResponse = await fetch(`${api}/api/content-projects/${project.id}/autonomous-brief`);

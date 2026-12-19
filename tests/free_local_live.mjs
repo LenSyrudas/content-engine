@@ -51,9 +51,9 @@ const server = spawn(process.execPath, ['server/index.mjs'], {
     CONTENT_ENGINE_COMFY_CHECKPOINT: 'DreamShaper8_LCM.safetensors',
     CONTENT_ENGINE_COMFY_VIDEO_WORKFLOW: path.join(root, 'workflows', 'ltx-video-api.json'),
     CONTENT_ENGINE_COMFY_POLL_INTERVAL: '1',
-    CONTENT_MACHINE_LLM_API_KEY: '', CONTENT_MACHINE_IMAGE_API_KEY: '', CONTENT_ENGINE_VIDEO_API_KEY: '', RUNWAYML_API_SECRET: '', CONTENT_ENGINE_AUDIO_API_KEY: '',
+    CONTENT_MACHINE_LLM_BASE_URL: '',
     CONTENT_ENGINE_LOCAL_VOICE_BASE_URL: '',
-    CONTENT_MACHINE_LLM_TIMEOUT: '240', CONTENT_ENGINE_AUDIO_TIMEOUT: '240',
+    CONTENT_MACHINE_LLM_TIMEOUT: '240',
   },
   stdio: ['ignore', 'pipe', 'pipe'],
 });
@@ -114,7 +114,7 @@ try {
       const ollamaStart = await request('/api/content-engine/local-ollama/start', { method: 'POST' });
       providers = ollamaStart;
     }
-    if (!providers.configured.audio || providers.settings.CONTENT_ENGINE_AUDIO_BASE_URL !== 'http://127.0.0.1:5050/v1') {
+    if (!providers.configured.audio || providers.settings.CONTENT_ENGINE_LOCAL_VOICE_BASE_URL !== 'http://127.0.0.1:5050') {
       const kokoroStart = await request('/api/content-engine/local-kokoro/start', { method: 'POST' });
       providers = kokoroStart;
     }

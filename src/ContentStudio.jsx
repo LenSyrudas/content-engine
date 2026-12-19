@@ -33,14 +33,6 @@ function specShotCount(duration) {
   return Math.min(seconds, planned);
 }
 
-function estimateProviderSeconds(duration) {
-  const count = specShotCount(duration);
-  if (!count) return 0;
-  const base = Math.floor(duration / count);
-  const remainder = duration % count;
-  return remainder * (base + 1 <= 5 ? 5 : 10) + (count - remainder) * (base <= 5 ? 5 : 10);
-}
-
 function formatDuration(seconds) {
   if (!Number.isSafeInteger(seconds) || seconds < 1) return 'Enter a whole number of seconds (1 or more)';
   const hours = Math.floor(seconds / 3600);
@@ -135,15 +127,13 @@ export default function ContentStudio({ health }) {
   const [quality, setQuality] = useState('cinema');
   const [audience, setAudience] = useState('Curious viewers who love atmospheric visual storytelling');
   const [useAiImages, setUseAiImages] = useState(false);
-  const [imageProvider, setImageProvider] = useState('openai');
   const [videoMode, setVideoMode] = useState('local');
-  const [videoProvider, setVideoProvider] = useState('runway');
   const [videoModel, setVideoModel] = useState('auto');
   const [directMovie, setDirectMovie] = useState(false);
   const [writerOverride, setWriterOverride] = useState(null);
   const [autoRetake, setAutoRetake] = useState(true);
   const [smoothPlayback, setSmoothPlayback] = useState(true);
-  const wanMovie = videoMode === 'ai-video' && videoProvider === 'comfy' && videoModel === 'wan22';
+  const wanMovie = videoMode === 'ai-video' && videoModel === 'wan22';
   const sceneCount = autonomous ? 1 : prompt.split(/^\s*CUT\s*:\s*/im).filter(scene => scene.trim()).length;
   const segmentCount = Math.max(sceneCount, Math.ceil(duration / 5));
   const [continuityBible, setContinuityBible] = useState('');
@@ -235,13 +225,10 @@ export default function ContentStudio({ health }) {
     if (engine.preferredVideoModel && engine.preferredVideoModel !== 'auto') setVideoModel(engine.preferredVideoModel);
     if (engine.comfyVideoConfigured && !engine.preferKeyframes) {
       setVideoMode((current) => current === 'local' ? 'ai-video' : current);
-      setVideoProvider('comfy');
       setUseAiImages(false);
     } else {
       setUseAiImages(Boolean(engine.comfyImageConfigured));
-      setVideoProvider((current) => current === 'comfy' && engine.runwayConfigured ? 'runway' : current);
     }
-    setImageProvider((current) => engine.comfyImageConfigured ? 'comfy' : current === 'comfy' && engine.openAIImageConfigured ? 'openai' : current);
     setAudioSettings((current) => ({ ...current, localVoice: current.localVoice || engine.localVoiceName || 'en_US-lessac-medium' }));
   }, [engine]);
 
@@ -300,7 +287,7 @@ export default function ContentStudio({ health }) {
       const response = await fetch('/api/content-projects', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ autopilot: repeat ? { count, minutes } : undefined, prompt: autonomous ? '' : prompt, autonomous, creativeDirection, reviewMode: autonomous || (wanMovie && directMovie) ? false : undefined, contentType, aspectRatio, duration, style, quality, audience, useAiImages, imageProvider, videoMode, videoProvider, videoModel, wanWriter, autoRetake, smoothPlayback, continuityBible, providerFallback, referenceStrength: referenceStrength / 100, subjectAnchorStrength: subjectAnchorStrength / 100, subjectAnchorAsset, seamBlending: !wanMovie && seamBlending, consistencyMode, brandKitId, assetIds }),
+        body: JSON.stringify({ autopilot: repeat ? { count, minutes } : undefined, prompt: autonomous ? '' : prompt, autonomous, creativeDirection, reviewMode: autonomous || (wanMovie && directMovie) ? false : undefined, contentType, aspectRatio, duration, style, quality, audience, useAiImages, imageProvider: 'comfy', videoMode, videoProvider: 'comfy', videoModel, wanWriter, autoRetake, smoothPlayback, continuityBible, providerFallback, referenceStrength: referenceStrength / 100, subjectAnchorStrength: subjectAnchorStrength / 100, subjectAnchorAsset, seamBlending: !wanMovie && seamBlending, consistencyMode, brandKitId, assetIds }),
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || 'The production could not start.');
@@ -520,30 +507,27 @@ export default function ContentStudio({ health }) {
                 <button className={quality === 'draft' ? 'selected' : ''} onClick={() => setQuality('draft')}>Draft<span>Faster</span></button>
                 <button className={quality === 'cinema' ? 'selected' : ''} onClick={() => setQuality('cinema')}>Cinema<span>Full HD</span></button>
               </div>
-              <label className={`ai-frame-toggle ${!engine?.imageConfigured ? 'unavailable' : ''}`} title={engine?.imageConfigured ? 'Generate original image content with your configured provider' : 'Open AI provider setup to enable original image generation'}>
+              <label className={`ai-frame-toggle ${!engine?.imageConfigured ? 'unavailable' : ''}`} title={engine?.imageConfigured ? 'Generate original keyframes with local ComfyUI' : 'Install local ComfyUI (images & video) in AI provider setup to enable original image generation'}>
                 <input type="checkbox" checked={useAiImages} disabled={!engine?.imageConfigured} onChange={(event) => setUseAiImages(event.target.checked)} />
-                <span><strong>Generate AI images</strong><small>{engine?.imageConfigured ? 'Original frame content' : 'Provider not configured'}</small></span>
+                <span><strong>Generate AI images</strong><small>{engine?.imageConfigured ? 'ComfyUI keyframes · local' : 'ComfyUI not installed'}</small></span>
               </label>
             </div>
-            {useAiImages && <label>Image provider<select className="image-provider-select" value={imageProvider} onChange={(event) => setImageProvider(event.target.value)}><option value="openai" disabled={!engine?.openAIImageConfigured}>OpenAI-compatible{engine?.openAIImageConfigured ? '' : ' · not configured'}</option><option value="comfy" disabled={!engine?.comfyImageConfigured}>ComfyUI · local{engine?.comfyImageConfigured ? '' : ' · not configured'}</option></select></label>}
-            <label>Picture content<select value={videoMode} onChange={(event) => setVideoMode(event.target.value)}><option value="local">{useAiImages ? 'AI keyframes + local cinematic motion' : 'Original motion-design video · local'}</option><option value="ai-video" disabled={!engine?.videoConfigured}>AI-generated video{engine?.videoConfigured ? '' : ' · provider not configured'}</option></select></label>
-            {videoMode === 'ai-video' && <label>Video provider<select value={videoProvider} onChange={(event) => setVideoProvider(event.target.value)}><option value="runway" disabled={!engine?.runwayConfigured}>Runway{engine?.runwayConfigured ? ` · ${engine.videoModel}` : ' · not configured'}</option><option value="comfy" disabled={!engine?.comfyVideoConfigured}>ComfyUI · local AI video{engine?.comfyVideoConfigured ? '' : ' · not configured'}</option></select></label>}
-            {videoMode === 'ai-video' && videoProvider === 'comfy' && <label>Local video model
+            <label>Picture content<select value={videoMode} onChange={(event) => setVideoMode(event.target.value)}><option value="local">{useAiImages ? 'AI keyframes + local cinematic motion' : 'Original motion-design video · local'}</option><option value="ai-video" disabled={!engine?.videoConfigured}>AI-generated video · ComfyUI{engine?.videoConfigured ? '' : ' · not installed'}</option></select></label>
+            {videoMode === 'ai-video' && <label>Local video model
               <select value={videoModel} onChange={(event) => setVideoModel(event.target.value)}>
                 <option value="auto" disabled={!engine?.savedVideoWorkflow}>Automatic · saved workflow</option>
                 {Object.entries(engine?.localVideoModels || {}).map(([id, model]) => <option key={id} value={id} disabled={!model.installed}>{model.label}{model.installed ? '' : ' · not installed'}</option>)}
               </select>
               <small>{videoModel === 'ltx25' ? 'Experimental · 22B audio-video with a Gemma-4 12B encoder. Lightricks states a 32 GB VRAM minimum, so expect heavy CPU offload and slow renders on 16 GB. Needs the ComfyUI-LTXVideo node pack and a video_ltx2_5_i2v template export (API format) saved as the video workflow.' : videoModel === 'wan22' ? 'NVIDIA CUDA · 20 draft or 30 cinema steps. Start with a short draft.' : videoModel === 'ltx13b' ? 'Distilled FP8 storage with FP32 compute and fixed 8-step sampling.' : videoModel === 'ltx2b' ? '8 draft or 20 cinema steps.' : 'Uses your saved ComfyUI workflow.'}</small>
             </label>}
-            <p className="picture-engine-note">{videoMode === 'ai-video' ? `${videoProvider === 'comfy' ? videoModel === 'auto' ? 'Your saved ComfyUI workflow' : engine?.localVideoModels?.[videoModel]?.label || 'LTX' : 'Runway'} generates new video clips for the approved shots; Content Engine masters them into the final film.` : useAiImages ? `${imageProvider === 'comfy' ? 'ComfyUI' : 'Your OpenAI-compatible provider'} creates original frames, then the local engine animates and masters them.` : 'The local engine creates original motion-design plates, animation, sound, captions, and the final film without provider charges.'}</p>
+            <p className="picture-engine-note">{videoMode === 'ai-video' ? `${videoModel === 'auto' ? 'Your saved ComfyUI workflow' : engine?.localVideoModels?.[videoModel]?.label || 'LTX'} generates new video clips for the approved shots on your own hardware; Content Engine masters them into the final film.` : useAiImages ? 'Local ComfyUI creates original frames, then the local engine animates and masters them.' : 'The local engine creates original motion-design plates, animation, sound, captions, and the final film without external services.'}</p>
             {videoMode === 'ai-video' && <div className="provider-options">
               <label className="audience-field">Character, product and visual continuity<textarea value={continuityBible} onChange={(event) => setContinuityBible(event.target.value)} maxLength={4000} rows={3} placeholder="Lock the subject’s appearance, wardrobe, product details, lighting and production design…" /></label>
-              {videoProvider === 'runway' ? <div className="provider-estimate">Estimated provider usage: {estimateProviderSeconds(duration)} seconds across {specShotCount(duration)} shots, using each shot’s rounded 5/10-second duration{engine?.costPerSecond ? ` · approximately $${(estimateProviderSeconds(duration) * engine.costPerSecond).toFixed(2)}` : ''}. Provider rounding and final billing remain subject to Runway’s terms.</div> : <>
-                {wanMovie ? <>
+              {wanMovie ? <>
                   <div className="provider-estimate"><strong>Continuous action · 24 fps</strong><br />Describe events in order, one sentence per beat. Start a new line with <b>CUT:</b> to change scenes. Wan carries five frames of motion between segments. AI images set the opening frame of each scene.</div>
                   <label className="ai-frame-toggle"><input type="checkbox" checked={smoothPlayback} onChange={event => setSmoothPlayback(event.target.checked)} /><span><strong>Smooth playback · 60 fps</strong><small>Interpolate motion within each scene for preview and Autopilot. The original 24 fps master stays available. Adds processing time.</small></span></label>
                   {!!engine?.localWriters?.length && <label>Story and direction<select value={wanWriter} onChange={event => setWriterOverride(event.target.value)}>
-                    <option value="">{engine.llmConfigured ? 'Configured AI writer' : 'Follow my sentences in order'}</option>
+                    <option value="">{engine.llmConfigured ? 'Configured local AI writer' : 'Follow my sentences in order'}</option>
                     {engine.localWriters.map(name => <option key={name} value={name}>Ollama · {name}{name === engine.preferredWriter ? ' · recommended' : ''}</option>)}
                   </select><small>Expands your premise into a story, recurring character details, locations and camera moves.</small></label>}
                   <label className="ai-frame-toggle"><input type="checkbox" checked={autoRetake} onChange={event => setAutoRetake(event.target.checked)} /><span><strong>Automatic quality check & retakes</strong>
@@ -565,8 +549,7 @@ export default function ContentStudio({ health }) {
                   }
                 }} /><span><strong>High-consistency film mode</strong><small>{consistencyMode === 'high' ? 'Each keyframe refines the previous one so subject, wardrobe and location stay stable shot to shot. Slower; anchor strength raised to 55%.' : 'Off · each keyframe is generated independently'}</small></span></label>
                 </>}
-              </>}
-              <label className="ai-frame-toggle"><input type="checkbox" checked={providerFallback} onChange={(event) => setProviderFallback(event.target.checked)} /><span><strong>Allow local fallback</strong><small>{providerFallback ? 'Provider failures are disclosed in delivery metadata' : 'Off · stop on any provider failure'}</small></span></label>
+              <label className="ai-frame-toggle"><input type="checkbox" checked={providerFallback} onChange={(event) => setProviderFallback(event.target.checked)} /><span><strong>Allow local fallback</strong><small>{providerFallback ? 'Feasibility limits are disclosed in delivery metadata' : 'Off · stop on any generation failure'}</small></span></label>
             </div>}
             {error && <div className="error-banner"><CircleAlert size={17} />{error}</div>}
             <button className="generate-button" disabled={busy || running || queueRunning || (repeat && activeRun) || health === false || !Number.isSafeInteger(duration) || duration < 1} onClick={generate}>
@@ -576,7 +559,7 @@ export default function ContentStudio({ health }) {
             </button>
             <button className="secondary-button asset-library-toggle" onClick={() => setShowProviders((value) => !value)}><Sparkles size={15} /> {showProviders ? 'Hide AI provider setup' : 'AI provider setup'}</button>
             <button className="secondary-button asset-library-toggle" onClick={() => setShowAssets((value) => !value)}><Layers3 size={15} /> {showAssets ? 'Hide assets & brand system' : 'Assets & brand system'}</button>
-            <div className="engine-note"><Bot size={14} /><span>{wanMovie && wanWriter ? `${wanWriter} · story and direction → Wan 2.2 · video` : engine?.llmConfigured ? 'Connected AI writing with private local rendering.' : 'Local creative engine active. Add an AI provider anytime for connected writing.'}</span></div>
+            <div className="engine-note"><Bot size={14} /><span>{wanMovie && wanWriter ? `${wanWriter} · story and direction → Wan 2.2 · video` : engine?.llmConfigured ? 'Local AI writing (Ollama) with private local rendering.' : 'Local creative engine active. Install local writing (Ollama) in AI provider setup for neural writing.'}</span></div>
           </div>
 
           <ErrorBoundary key={project?.id || 'no-project'}>

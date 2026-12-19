@@ -47,7 +47,6 @@ export function createLocalOllamaManager({ dataRoot, engineRoot }) {
     configure: (installation) => {
       process.env.CONTENT_MACHINE_LLM_BASE_URL = OLLAMA_ENDPOINT;
       process.env.CONTENT_MACHINE_LLM_MODEL = installation.model || OLLAMA_MODEL;
-      process.env.CONTENT_MACHINE_LLM_API_KEY = 'ollama';
       process.env.CONTENT_MACHINE_LLM_TIMEOUT = '240';
     },
     readyTimeoutSeconds: 180,

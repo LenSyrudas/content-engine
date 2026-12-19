@@ -9,22 +9,24 @@ import urllib.error
 import urllib.request
 from typing import Any
 
+from .config import loopback_endpoint
+
 
 class LLMClient:
-    """Optional OpenAI-compatible JSON generator with deterministic fallbacks."""
+    """Loopback Ollama JSON generator with deterministic fallbacks.
+
+    Content Engine is strictly local-only: this client talks to the local Ollama
+    service (or another loopback writing service) and never to a remote provider."""
 
     def __init__(self, local_model: str = "") -> None:
         self.local_model = local_model
-        self.api_key = os.environ.get("CONTENT_MACHINE_LLM_API_KEY", "")
-        self.base_url = os.environ.get(
-            "CONTENT_MACHINE_LLM_BASE_URL", "https://api.openai.com/v1"
-        ).rstrip("/")
-        self.model = os.environ.get("CONTENT_MACHINE_LLM_MODEL", "gpt-4o-mini")
+        self.base_url = loopback_endpoint(os.environ.get("CONTENT_MACHINE_LLM_BASE_URL", ""))
+        self.model = os.environ.get("CONTENT_MACHINE_LLM_MODEL", "").strip() or "qwen3:8b"
         self.timeout = int(os.environ.get("CONTENT_MACHINE_LLM_TIMEOUT", "45"))
 
     @property
     def enabled(self) -> bool:
-        return bool(self.local_model or self.api_key)
+        return bool(self.local_model or self.base_url)
 
     def generate_json(self, system: str, user: str) -> dict[str, Any] | None:
         if self.local_model:
@@ -46,10 +48,7 @@ class LLMClient:
             request = urllib.request.Request(
                 f"{self.base_url}/chat/completions",
                 data=json.dumps(payload).encode("utf-8"),
-                headers={
-                    "Authorization": f"Bearer {self.api_key}",
-                    "Content-Type": "application/json",
-                },
+                headers={"Content-Type": "application/json"},
                 method="POST",
             )
             try:

@@ -13,7 +13,7 @@ const server = spawn(process.execPath, ['server/index.mjs'], {
   env: { ...process.env, CONTENT_ENGINE_DATA_DIR: output, CONTENT_ENGINE_API_PORT: String(port),
     CONTENT_ENGINE_LOCAL_SERVICES_ROOT: path.join(root, '.local-services'),
     CONTENT_ENGINE_PYTHON: path.join(root, '.runtime', 'python', 'python.exe'),
-    CONTENT_MACHINE_LLM_API_KEY: '', CONTENT_ENGINE_COMFY_BASE_URL: 'http://127.0.0.1:8188',
+    CONTENT_MACHINE_LLM_BASE_URL: '', CONTENT_ENGINE_COMFY_BASE_URL: 'http://127.0.0.1:8188',
     CONTENT_ENGINE_COMFY_TIMEOUT: '7200' },
 });
 const lake = 'A still blue mountain lake surrounded by pine forests at sunrise. Amber morning sunlight, soft low mist, photorealistic live action, 35mm film.';

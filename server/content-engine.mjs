@@ -9,7 +9,7 @@ import { createLocalComfyManager } from './local-comfy.mjs';
 import { createLocalComfyInstaller } from './local-comfy-installer.mjs';
 import { createLocalVideoInstaller, LTX_MODEL_LABEL, workflowGuidance } from './local-video-installer.mjs';
 import { createLocalOllamaInstaller, createLocalOllamaManager, OLLAMA_ENDPOINT, OLLAMA_MODEL, OLLAMA_ORIGIN } from './local-ollama.mjs';
-import { createLocalKokoroInstaller, createLocalKokoroManager, KOKORO_ENDPOINT, KOKORO_MODEL } from './local-kokoro.mjs';
+import { createLocalKokoroInstaller, createLocalKokoroManager, KOKORO_ORIGIN } from './local-kokoro.mjs';
 import { createOperations, sanitizeOperationalValue } from './operations.mjs';
 
 const AGENTS = [
@@ -20,21 +20,12 @@ const AGENTS = [
   { id: 'executive-producer', name: 'Executive Producer', role: 'Quality control and delivery package' },
 ];
 
-const PROVIDER_SECRETS = [
-  'CONTENT_MACHINE_LLM_API_KEY', 'CONTENT_MACHINE_IMAGE_API_KEY',
-  'CONTENT_ENGINE_VIDEO_API_KEY', 'CONTENT_ENGINE_AUDIO_API_KEY',
-];
+// Local-only product surface: the only configurable service endpoints are the
+// loopback model services on this machine. There are no remote AI providers,
+// API keys, or cloud credentials anywhere in this configuration.
 const PROVIDER_DEFAULTS = {
-  CONTENT_MACHINE_LLM_BASE_URL: 'https://api.openai.com/v1',
-  CONTENT_MACHINE_LLM_MODEL: 'gpt-4o-mini',
-  CONTENT_MACHINE_IMAGE_BASE_URL: 'https://api.openai.com/v1',
-  CONTENT_MACHINE_IMAGE_MODEL: 'gpt-image-1',
-  CONTENT_ENGINE_VIDEO_BASE_URL: 'https://api.dev.runwayml.com/v1',
-  CONTENT_ENGINE_VIDEO_MODEL: 'gen4.5',
-  CONTENT_ENGINE_VIDEO_API_VERSION: '2024-11-06',
-  CONTENT_ENGINE_VIDEO_COST_PER_SECOND: '',
-  CONTENT_ENGINE_AUDIO_BASE_URL: 'https://api.openai.com/v1',
-  CONTENT_ENGINE_AUDIO_MODEL: 'gpt-4o-mini-tts',
+  CONTENT_MACHINE_LLM_BASE_URL: '',
+  CONTENT_MACHINE_LLM_MODEL: '',
   CONTENT_ENGINE_COMFY_BASE_URL: 'http://127.0.0.1:8188',
   CONTENT_ENGINE_COMFY_CHECKPOINT: '',
   CONTENT_ENGINE_COMFY_DEVICE: 'directml',
@@ -43,6 +34,15 @@ const PROVIDER_DEFAULTS = {
   CONTENT_ENGINE_LOCAL_VOICE_NAME: 'en_US-lessac-medium',
 };
 const PROVIDER_SETTING_KEYS = Object.keys(PROVIDER_DEFAULTS);
+
+function isLoopbackUrl(value) {
+  try {
+    const url = new URL(String(value || ''));
+    return ['http:', 'https:'].includes(url.protocol) && ['127.0.0.1', 'localhost', '::1'].includes(url.hostname) && !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}
 
 function parseEnvironment(text) {
   const values = {};
@@ -144,31 +144,22 @@ export async function registerContentEngine(app, context) {
   function configureLocalOllama() {
     process.env.CONTENT_MACHINE_LLM_BASE_URL = OLLAMA_ENDPOINT;
     process.env.CONTENT_MACHINE_LLM_MODEL = OLLAMA_MODEL;
-    process.env.CONTENT_MACHINE_LLM_API_KEY = 'ollama';
     process.env.CONTENT_MACHINE_LLM_TIMEOUT = '240';
   }
   function configureLocalKokoro() {
-    process.env.CONTENT_ENGINE_AUDIO_BASE_URL = KOKORO_ENDPOINT;
-    process.env.CONTENT_ENGINE_AUDIO_MODEL = KOKORO_MODEL;
-    process.env.CONTENT_ENGINE_AUDIO_API_KEY = 'kokoro';
-    process.env.CONTENT_ENGINE_AUDIO_TIMEOUT = '240';
-    process.env.CONTENT_ENGINE_LOCAL_VOICE_BASE_URL = 'http://127.0.0.1:5050';
+    process.env.CONTENT_ENGINE_LOCAL_VOICE_BASE_URL = KOKORO_ORIGIN;
     process.env.CONTENT_ENGINE_LOCAL_VOICE_NAME = 'af_sarah';
+    process.env.CONTENT_ENGINE_LOCAL_VOICE_TIMEOUT = '240';
   }
   await Promise.all([localOllama.initialize(), localKokoro.initialize()]);
-  const llmEndpoint = process.env.CONTENT_MACHINE_LLM_BASE_URL || PROVIDER_DEFAULTS.CONTENT_MACHINE_LLM_BASE_URL;
-  if (localOllama.state().modelInstalled && (llmEndpoint === OLLAMA_ENDPOINT || (!process.env.CONTENT_MACHINE_LLM_API_KEY && llmEndpoint === PROVIDER_DEFAULTS.CONTENT_MACHINE_LLM_BASE_URL))) configureLocalOllama();
-  const audioEndpoint = process.env.CONTENT_ENGINE_AUDIO_BASE_URL || PROVIDER_DEFAULTS.CONTENT_ENGINE_AUDIO_BASE_URL;
-  if (localKokoro.state().installation.available && (audioEndpoint === KOKORO_ENDPOINT || (!process.env.CONTENT_ENGINE_AUDIO_API_KEY && audioEndpoint === PROVIDER_DEFAULTS.CONTENT_ENGINE_AUDIO_BASE_URL))) {
-    process.env.CONTENT_ENGINE_AUDIO_BASE_URL = KOKORO_ENDPOINT;
-    process.env.CONTENT_ENGINE_AUDIO_MODEL = KOKORO_MODEL;
-    process.env.CONTENT_ENGINE_AUDIO_API_KEY = 'kokoro';
-    process.env.CONTENT_ENGINE_AUDIO_TIMEOUT = '240';
-  }
-  if (localKokoro.state().installation.available && !process.env.CONTENT_ENGINE_LOCAL_VOICE_BASE_URL) {
-    process.env.CONTENT_ENGINE_LOCAL_VOICE_BASE_URL = 'http://127.0.0.1:5050';
-    process.env.CONTENT_ENGINE_LOCAL_VOICE_NAME = 'af_sarah';
-  }
+  // An explicitly cleared setting disables that service; anything else is
+  // auto-detected from the managed or external loopback services on this machine,
+  // so no endpoint ever needs to be configured by hand.
+  const normalizeEndpoint = (value) => String(value ?? '').replace(/\/+$/, '');
+  const llmEndpoint = process.env.CONTENT_MACHINE_LLM_BASE_URL;
+  if (localOllama.state().modelInstalled && llmEndpoint !== '' && (llmEndpoint === undefined || normalizeEndpoint(llmEndpoint) === OLLAMA_ENDPOINT || !isLoopbackUrl(llmEndpoint))) configureLocalOllama();
+  const voiceEndpoint = process.env.CONTENT_ENGINE_LOCAL_VOICE_BASE_URL;
+  if (localKokoro.state().installation.available && voiceEndpoint !== '' && (voiceEndpoint === undefined || normalizeEndpoint(voiceEndpoint) === KOKORO_ORIGIN || !isLoopbackUrl(voiceEndpoint))) configureLocalKokoro();
   const discoveredVideoWorkflow = path.join(dataRoot, 'comfy-video-workflow.json');
   if (existsSync(discoveredVideoWorkflow)) process.env.CONTENT_ENGINE_COMFY_VIDEO_WORKFLOW = discoveredVideoWorkflow;
   const localComfyInstaller = createLocalComfyInstaller({
@@ -248,6 +239,10 @@ export async function registerContentEngine(app, context) {
     if (!/^[a-f0-9-]{36}$/.test(id)) return null;
     try {
       const project = JSON.parse(await readFile(path.join(projectsRoot, id, 'project.json'), 'utf8'));
+      // Legacy cloud provider values from older projects resolve to local ComfyUI so
+      // they keep opening and rendering without any provider configuration.
+      if (project.spec && project.spec.imageProvider === 'openai') project.spec.imageProvider = 'comfy';
+      if (project.spec && project.spec.videoProvider === 'runway') project.spec.videoProvider = 'comfy';
       try { project.progress = JSON.parse(await readFile(path.join(projectsRoot, id, 'progress.json'), 'utf8')); } catch { /* Progress appears as the first agent starts. */ }
       return project;
     } catch (error) {
@@ -388,8 +383,8 @@ export async function registerContentEngine(app, context) {
     const spec = project.spec || {};
     const audio = project.package?.audio || {};
     const usesOllama = (process.env.CONTENT_MACHINE_LLM_BASE_URL || '').replace(/\/+$/, '') === OLLAMA_ENDPOINT;
-    const usesKokoro = (audio.narrationMode === 'ai' && (process.env.CONTENT_ENGINE_AUDIO_BASE_URL || '').replace(/\/+$/, '') === KOKORO_ENDPOINT)
-      || (audio.narrationMode === 'local' && (process.env.CONTENT_ENGINE_LOCAL_VOICE_BASE_URL || '').replace(/\/+$/, '') === 'http://127.0.0.1:5050');
+    const usesKokoro = ['ai', 'local'].includes(audio.narrationMode)
+      && (process.env.CONTENT_ENGINE_LOCAL_VOICE_BASE_URL || '').replace(/\/+$/, '') === KOKORO_ORIGIN;
     if (usesOllama) {
       project.progress = { stage: 'starting', percent: 1, message: 'Starting local Ollama writing and waiting for Qwen3…' };
       await saveProject(project);
@@ -629,57 +624,50 @@ export async function registerContentEngine(app, context) {
   }
 
   function engineStatus() {
-    const runwayConfigured = Boolean(process.env.CONTENT_ENGINE_VIDEO_API_KEY || process.env.RUNWAYML_API_SECRET);
     const comfyImage = comfyImageConfigured();
     const comfyVideo = comfyVideoConfigured();
     const localVideoModels = localVideoInstaller.state().models;
     const preferredVideoModel = resolvePreferredVideoModel(localVideoModels);
     const preferWan = preferredVideoModel === 'wan22';
-    const localLlm = (process.env.CONTENT_MACHINE_LLM_BASE_URL || '').replace(/\/+$/, '') === OLLAMA_ENDPOINT;
-    const cloudLlmKey = localLlm ? '' : process.env.CONTENT_MACHINE_LLM_API_KEY;
+    const localWriting = isLoopbackUrl(process.env.CONTENT_MACHINE_LLM_BASE_URL || '');
+    const localNarration = Boolean(process.env.CONTENT_ENGINE_LOCAL_VOICE_BASE_URL);
     return {
       ready: true,
       agents: AGENTS,
-      llmConfigured: Boolean(process.env.CONTENT_MACHINE_LLM_API_KEY),
-      llmProvider: localLlm ? 'Ollama · local' : process.env.CONTENT_MACHINE_LLM_API_KEY ? 'Connected AI' : null,
-      imageConfigured: Boolean(process.env.CONTENT_MACHINE_IMAGE_API_KEY || cloudLlmKey || comfyImage),
-      openAIImageConfigured: Boolean(process.env.CONTENT_MACHINE_IMAGE_API_KEY || cloudLlmKey),
+      llmConfigured: localWriting,
+      imageConfigured: comfyImage,
       comfyImageConfigured: comfyImage,
       preferKeyframes: !preferWan && comfyImage && process.env.CONTENT_ENGINE_COMPACT_IMAGES === '1',
       preferredVideoModel,
       localWriters: localOllama.state().availableModels,
       preferredWriter: localOllama.state().preferredWriter,
       visionModel: localOllama.state().visionModel,
-      videoConfigured: runwayConfigured || comfyVideo,
-      runwayConfigured,
+      videoConfigured: comfyVideo,
       comfyVideoConfigured: comfyVideo,
       savedVideoWorkflow: Boolean(process.env.CONTENT_ENGINE_COMFY_VIDEO_WORKFLOW),
       localVideoModels,
-      videoProvider: runwayConfigured ? 'Runway' : comfyVideo ? 'ComfyUI' : null,
-      videoModel: runwayConfigured ? (process.env.CONTENT_ENGINE_VIDEO_MODEL || 'gen4.5') : comfyVideo
+      videoProvider: comfyVideo ? 'ComfyUI' : null,
+      videoModel: comfyVideo
         ? ({ wan22: localVideoModels.wan22?.label, ltx13b: localVideoModels.ltx13b?.label, ltx23: localVideoModels.ltx23?.label, ltx25: localVideoModels.ltx25?.label }[preferredVideoModel] || LTX_MODEL_LABEL)
         : null,
-      audioConfigured: Boolean(process.env.CONTENT_ENGINE_AUDIO_API_KEY || cloudLlmKey),
-      audioProvider: (process.env.CONTENT_ENGINE_AUDIO_BASE_URL || '').replace(/\/+$/, '') === KOKORO_ENDPOINT ? 'Kokoro · local' : null,
-      localVoiceConfigured: Boolean(process.env.CONTENT_ENGINE_LOCAL_VOICE_BASE_URL),
+      audioConfigured: localNarration,
+      audioProvider: localNarration ? 'Kokoro · local' : null,
+      localVoiceConfigured: localNarration,
       localVoiceName: process.env.CONTENT_ENGINE_LOCAL_VOICE_NAME || 'en_US-lessac-medium',
       narrationVoices: ['marin', 'cedar', 'alloy', 'ash', 'ballad', 'coral', 'echo', 'fable', 'nova', 'onyx', 'sage', 'shimmer', 'verse'],
-      costPerSecond: Number(process.env.CONTENT_ENGINE_VIDEO_COST_PER_SECOND || 0) || null,
       queue: { active: activeJobs.size, queued: pendingJobs.length, maxConcurrency, resumable: true },
-      capabilities: ['Original scripts', 'Managed Ollama five-agent writing', 'OpenAI-compatible or ComfyUI image generation', 'Runway or ComfyUI workflow video', 'Managed Kokoro, cloud, or Piper-compatible neural narration', 'In-app provider setup', 'Shot-by-shot direction', 'Reference-guided continuity', 'Local fallback by explicit choice', 'Resumable render queue', 'Original synthesized score', '24 fps H.264 mastering', 'SRT captions', 'Content Machine manifest'],
+      capabilities: ['Original scripts', 'Managed Ollama five-agent writing', 'ComfyUI image generation', 'ComfyUI workflow video', 'Managed Kokoro neural narration', 'In-app local service setup', 'Shot-by-shot direction', 'Reference-guided continuity', 'Local fallback by explicit choice', 'Resumable render queue', 'Original synthesized score', '24 fps H.264 mastering', 'SRT captions', 'Content Machine manifest'],
     };
   }
 
   function providerConfiguration() {
-    const localLlm = (process.env.CONTENT_MACHINE_LLM_BASE_URL || '').replace(/\/+$/, '') === OLLAMA_ENDPOINT;
-    const cloudLlmKey = localLlm ? '' : process.env.CONTENT_MACHINE_LLM_API_KEY;
     return {
       settings: Object.fromEntries(PROVIDER_SETTING_KEYS.map((key) => [key, process.env[key] ?? PROVIDER_DEFAULTS[key]])),
       configured: {
-        llm: Boolean(process.env.CONTENT_MACHINE_LLM_API_KEY),
-        image: Boolean(process.env.CONTENT_MACHINE_IMAGE_API_KEY || cloudLlmKey),
-        video: Boolean(process.env.CONTENT_ENGINE_VIDEO_API_KEY || process.env.RUNWAYML_API_SECRET),
-        audio: Boolean(process.env.CONTENT_ENGINE_AUDIO_API_KEY || cloudLlmKey),
+        llm: isLoopbackUrl(process.env.CONTENT_MACHINE_LLM_BASE_URL || ''),
+        image: comfyImageConfigured(),
+        video: comfyVideoConfigured(),
+        audio: Boolean(process.env.CONTENT_ENGINE_LOCAL_VOICE_BASE_URL),
         comfyImage: comfyImageConfigured(),
         comfyVideo: comfyVideoConfigured(),
         localVoice: Boolean(process.env.CONTENT_ENGINE_LOCAL_VOICE_BASE_URL),
@@ -837,26 +825,8 @@ export async function registerContentEngine(app, context) {
         if (!Object.hasOwn(settings, key)) continue;
         const value = String(settings[key] ?? '').trim();
         if (value.length > 500 || /[\r\n]/.test(value)) throw new Error(`Invalid provider setting: ${key}.`);
-        if (key.endsWith('_BASE_URL') && (value || !['CONTENT_ENGINE_COMFY_BASE_URL', 'CONTENT_ENGINE_LOCAL_VOICE_BASE_URL'].includes(key))) {
-          const url = new URL(value);
-          const local = ['127.0.0.1', 'localhost', '::1'].includes(url.hostname);
-          if ((url.protocol !== 'https:' && !(url.protocol === 'http:' && local)) || url.username || url.password) throw new Error('Provider endpoints must use HTTPS, or HTTP only for a local test service.');
-        }
-        if (key === 'CONTENT_ENGINE_VIDEO_COST_PER_SECOND' && value && (!Number.isFinite(Number(value)) || Number(value) < 0)) throw new Error('Estimated provider cost must be a non-negative number.');
+        if (key.endsWith('_BASE_URL') && value && !isLoopbackUrl(value)) throw new Error('Local service endpoints must use a loopback address such as http://127.0.0.1:8188. Cloud or remote AI services are never contacted.');
         if (key === 'CONTENT_ENGINE_COMFY_DEVICE' && !['directml', 'cpu'].includes(value)) throw new Error('Local ComfyUI compute must be DirectML or CPU.');
-        next[key] = value;
-      }
-      const clearKeys = new Set((Array.isArray(body.clearKeys) ? body.clearKeys : []).filter((key) => PROVIDER_SECRETS.includes(key)));
-      for (const key of clearKeys) {
-        next[key] = '';
-        if (key === 'CONTENT_ENGINE_VIDEO_API_KEY') next.RUNWAYML_API_SECRET = '';
-      }
-      const secrets = body.secrets || {};
-      for (const key of PROVIDER_SECRETS) {
-        if (!Object.hasOwn(secrets, key)) continue;
-        const value = String(secrets[key] ?? '').trim();
-        if (!value) continue;
-        if (value.length > 500 || /[\r\n]/.test(value)) throw new Error(`Invalid credential length for ${key}.`);
         next[key] = value;
       }
       const pendingFiles = [];
@@ -866,7 +836,7 @@ export async function registerContentEngine(app, context) {
         pendingFiles.push({ target, temporary: path.join(dataRoot, `comfy-${kind}-${process.pid}.tmp`), content: `${serialized}\n` });
       }
       const lines = [
-        '# Content Engine local provider settings. API keys are never returned by the API.',
+        '# Content Engine local service settings. Everything runs on loopback services on this machine; there are no API keys.',
         ...Object.entries(next).map(([key, value]) => `${key}=${String(value).replace(/[\r\n]/g, '')}`),
         '',
       ];
@@ -882,7 +852,7 @@ export async function registerContentEngine(app, context) {
         }
       }
       storedProviderSettings = next;
-      for (const key of [...PROVIDER_SETTING_KEYS, ...PROVIDER_SECRETS, 'RUNWAYML_API_SECRET', 'CONTENT_ENGINE_COMFY_IMAGE_WORKFLOW', 'CONTENT_ENGINE_COMFY_VIDEO_WORKFLOW']) {
+      for (const key of [...PROVIDER_SETTING_KEYS, 'CONTENT_ENGINE_COMFY_IMAGE_WORKFLOW', 'CONTENT_ENGINE_COMFY_VIDEO_WORKFLOW']) {
         if (Object.hasOwn(next, key)) process.env[key] = String(next[key]);
       }
       await Promise.all([localComfy.initialize(), localOllama.initialize(), localKokoro.initialize()]);
@@ -919,9 +889,11 @@ export async function registerContentEngine(app, context) {
         audience: String(req.body.audience || 'A broad digital audience').trim(),
         quality: String(req.body.quality || 'cinema'),
         useAiImages: Boolean(req.body.useAiImages),
-        imageProvider: req.body.imageProvider === 'comfy' ? 'comfy' : 'openai',
+        // Keyframes and video run on the local ComfyUI service only; a legacy
+        // cloud provider value from an older client is ignored.
+        imageProvider: 'comfy',
         videoMode: req.body.videoMode === 'ai-video' ? 'ai-video' : 'local',
-        videoProvider: req.body.videoProvider === 'comfy' ? 'comfy' : 'runway',
+        videoProvider: 'comfy',
         videoModel: String(req.body.videoModel || 'auto'),
         continuityBible: String(req.body.continuityBible || '').slice(0, 4000),
         providerFallback: Boolean(req.body.providerFallback),
@@ -969,13 +941,9 @@ export async function registerContentEngine(app, context) {
           spec.subjectAnchorAsset = '';
         }
       }
-      const localLlm = (process.env.CONTENT_MACHINE_LLM_BASE_URL || '').replace(/\/+$/, '') === OLLAMA_ENDPOINT;
-      const cloudLlmKey = localLlm ? '' : process.env.CONTENT_MACHINE_LLM_API_KEY;
-      if (spec.useAiImages && spec.imageProvider === 'openai' && !(process.env.CONTENT_MACHINE_IMAGE_API_KEY || cloudLlmKey)) return res.status(400).json({ error: 'Configure an OpenAI-compatible image key or choose ComfyUI before enabling AI keyframes.' });
-      if (spec.useAiImages && spec.imageProvider === 'comfy' && !comfyImageConfigured()) return res.status(400).json({ error: 'Configure ComfyUI with a checkpoint or image API workflow before enabling local AI keyframes.' });
-      if (spec.videoMode === 'ai-video' && spec.videoProvider === 'runway' && !(process.env.CONTENT_ENGINE_VIDEO_API_KEY || process.env.RUNWAYML_API_SECRET)) return res.status(400).json({ error: 'Configure a Runway API key or choose ComfyUI before enabling AI video. Your brief has not been submitted.' });
-      if (spec.videoMode === 'ai-video' && spec.videoProvider === 'comfy' && !comfyVideoConfigured()) return res.status(400).json({ error: 'Save a ComfyUI video API workflow before enabling local AI video. Your brief has not been submitted.' });
-      if (spec.videoMode === 'ai-video' && spec.videoProvider === 'comfy' && spec.videoModel !== 'auto' && !localVideoInstaller.state().models[spec.videoModel]?.installed) return res.status(400).json({ error: `Install ${localVideoInstaller.state().models[spec.videoModel]?.label || 'the selected LTX model'} before starting this production.` });
+      if (spec.useAiImages && !comfyImageConfigured()) return res.status(400).json({ error: 'Install ComfyUI (images & video) in AI provider setup and select a checkpoint or image API workflow before enabling AI keyframes.' });
+      if (spec.videoMode === 'ai-video' && !comfyVideoConfigured()) return res.status(400).json({ error: 'Install ComfyUI (images & video) in AI provider setup and save a video API workflow before enabling AI video. Your brief has not been submitted.' });
+      if (spec.videoMode === 'ai-video' && spec.videoModel !== 'auto' && !localVideoInstaller.state().models[spec.videoModel]?.installed) return res.status(400).json({ error: `Install ${localVideoInstaller.state().models[spec.videoModel]?.label || 'the selected LTX model'} before starting this production.` });
       const assetIds = Array.isArray(req.body.assetIds) ? req.body.assetIds.filter((id) => /^[a-f0-9-]{36}$/.test(id)).slice(0, 20) : [];
       const selection = await loadStudioSelection(dataRoot, req.body.brandKitId || null, assetIds);
       const anchorAsset = selection.assets.find((asset) => asset.id === spec.subjectAnchorAsset);
@@ -1146,8 +1114,8 @@ export async function registerContentEngine(app, context) {
     const audio = { ...(project.package.audio || {}), ...(req.body.audio || {}) };
     const clamp = (value, minimum, maximum, fallback) => Number.isFinite(Number(value)) ? Math.max(minimum, Math.min(maximum, Number(value))) : fallback;
     if (!['none', 'ai', 'local', 'upload'].includes(audio.narrationMode)) return res.status(400).json({ error: 'Choose a supported narration mode.' });
-    if (audio.narrationMode === 'ai' && !engineStatus().audioConfigured) return res.status(400).json({ error: 'Configure a speech provider before enabling AI narration.' });
-    if (audio.narrationMode === 'local' && !process.env.CONTENT_ENGINE_LOCAL_VOICE_BASE_URL) return res.status(400).json({ error: 'Configure and start a Piper-compatible local voice service before enabling local narration.' });
+    if (audio.narrationMode === 'ai' && !engineStatus().audioConfigured) return res.status(400).json({ error: 'Install local narration (Kokoro) in AI provider setup before enabling AI narration.' });
+    if (audio.narrationMode === 'local' && !process.env.CONTENT_ENGINE_LOCAL_VOICE_BASE_URL) return res.status(400).json({ error: 'Install local narration (Kokoro) in AI provider setup before enabling local narration.' });
     if (audio.narrationMode === 'upload' && !audio.voiceoverAsset) return res.status(400).json({ error: 'Upload a voiceover before choosing uploaded narration.' });
     audio.localVoice = String(audio.localVoice || process.env.CONTENT_ENGINE_LOCAL_VOICE_NAME || 'en_US-lessac-medium').trim().slice(0, 120);
     audio.localVoiceRate = clamp(audio.localVoiceRate, 0.75, 1.25, 1);

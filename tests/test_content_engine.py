@@ -60,7 +60,7 @@ class ContentEngineTests(unittest.TestCase):
             "quality": "draft",
             "useAiImages": False,
         })
-        with tempfile.TemporaryDirectory(dir=PROJECT / "diagnostics") as temporary, patch.dict(os.environ, {"CONTENT_MACHINE_LLM_API_KEY": "", "CONTENT_MACHINE_IMAGE_API_KEY": ""}):
+        with tempfile.TemporaryDirectory(dir=PROJECT / "diagnostics") as temporary, patch.dict(os.environ, {"CONTENT_MACHINE_LLM_BASE_URL": "", "CONTENT_ENGINE_LOCAL_VOICE_BASE_URL": ""}):
             root = Path(temporary)
             result = ContentEngine(PROJECT).run(root, spec)
             self.assertEqual("completed", result["status"])
@@ -136,7 +136,7 @@ class ContentEngineTests(unittest.TestCase):
             "quality": "draft",
             "aspectRatio": "16:9",
         })
-        with tempfile.TemporaryDirectory(dir=PROJECT / "diagnostics") as temporary, patch.dict(os.environ, {"CONTENT_MACHINE_LLM_API_KEY": "", "CONTENT_MACHINE_IMAGE_API_KEY": ""}):
+        with tempfile.TemporaryDirectory(dir=PROJECT / "diagnostics") as temporary, patch.dict(os.environ, {"CONTENT_MACHINE_LLM_BASE_URL": "", "CONTENT_ENGINE_LOCAL_VOICE_BASE_URL": ""}):
             result = ContentEngine(PROJECT).plan(Path(temporary), spec)
             package = result["package"]
             self.assertEqual("awaiting-approval", result["status"])

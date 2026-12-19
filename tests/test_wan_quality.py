@@ -51,7 +51,7 @@ class WanQualityTests(unittest.TestCase):
                     "motionContextFrames": options["motion_context_frames"]}
 
         engine = ContentEngine(ROOT)
-        with patch.dict("os.environ", {"CONTENT_MACHINE_LLM_API_KEY": ""}):
+        with patch.dict("os.environ", {"CONTENT_MACHINE_LLM_BASE_URL": ""}):
             plan = engine.plan(self.job, self.spec)["package"]
         expected = self.job / "expected.png"
         CinematicRenderer(ROOT)._wan_context(self.job / "moving.mp4", self.spec_shot(), expected)
@@ -65,7 +65,7 @@ class WanQualityTests(unittest.TestCase):
         self.assertEqual(result["media"]["durationSeconds"], 6)
 
     def spec_shot(self):
-        with patch.dict("os.environ", {"CONTENT_MACHINE_LLM_API_KEY": ""}):
+        with patch.dict("os.environ", {"CONTENT_MACHINE_LLM_BASE_URL": ""}):
             return direct(self.spec, {"beats": story_beats(self.spec)}, [], LLMClient())[0][0]
 
     def test_visual_retry_retains_better_original_and_resume_reuses_it(self):
@@ -107,7 +107,7 @@ class WanQualityTests(unittest.TestCase):
                  "end_state": "The dancer faces the audience."},
             ]},
         ]
-        with patch.dict("os.environ", {"CONTENT_MACHINE_LLM_API_KEY": ""}), \
+        with patch.dict("os.environ", {"CONTENT_MACHINE_LLM_BASE_URL": ""}), \
                 patch.object(LLMClient, "local_story", side_effect=responses) as writer:
             plan = ContentEngine(ROOT).plan(self.job, self.spec)["package"]
         self.assertEqual([call.args[0] for call in writer.call_args_list], ["test-qwen", "test-qwen"])

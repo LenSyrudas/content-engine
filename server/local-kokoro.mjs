@@ -5,7 +5,7 @@ import { createProcessRunner, downloadVerified, pathExists, stopProcessTree } fr
 
 export const KOKORO_MODEL = 'kokoro-82m';
 export const KOKORO_ENDPOINT = 'http://127.0.0.1:5050/v1';
-const KOKORO_ORIGIN = 'http://127.0.0.1:5050';
+export const KOKORO_ORIGIN = 'http://127.0.0.1:5050';
 const GET_PIP = {
   name: 'get-pip.py', url: 'https://bootstrap.pypa.io/get-pip.py',
   bytes: 2397294, sha256: '356e0d0de21cdc348c3394084d90939b85e4246c4d14c76aee6ca4f46646ea98',
@@ -42,10 +42,6 @@ export function createLocalKokoroManager({ dataRoot, engineRoot }) {
       env: { PYTHONUTF8: '1', HF_HUB_OFFLINE: '1', TRANSFORMERS_OFFLINE: '1' },
     }),
     configure: () => {
-      process.env.CONTENT_ENGINE_AUDIO_BASE_URL = KOKORO_ENDPOINT;
-      process.env.CONTENT_ENGINE_AUDIO_MODEL = KOKORO_MODEL;
-      process.env.CONTENT_ENGINE_AUDIO_API_KEY = 'kokoro';
-      process.env.CONTENT_ENGINE_AUDIO_TIMEOUT = '240';
       process.env.CONTENT_ENGINE_LOCAL_VOICE_BASE_URL = KOKORO_ORIGIN;
       process.env.CONTENT_ENGINE_LOCAL_VOICE_NAME = 'af_sarah';
     },

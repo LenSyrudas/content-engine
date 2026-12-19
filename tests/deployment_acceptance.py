@@ -134,11 +134,7 @@ def run_smoke(executable, data_root, report_path, screenshot_path, seconds):
         "CONTENT_ENGINE_DESKTOP_SMOKE_REPORT": str(report_path),
         "CONTENT_ENGINE_DESKTOP_SMOKE_SCREENSHOT": str(screenshot_path),
         "CONTENT_ENGINE_LOCAL_SERVICES_ROOT": str(report_path.parent / "local-services"),
-        "CONTENT_MACHINE_LLM_API_KEY": "",
-        "CONTENT_MACHINE_IMAGE_API_KEY": "",
-        "CONTENT_ENGINE_VIDEO_API_KEY": "",
-        "CONTENT_ENGINE_AUDIO_API_KEY": "",
-        "RUNWAYML_API_SECRET": "",
+        "CONTENT_MACHINE_LLM_BASE_URL": "",
         "CONTENT_ENGINE_LOCAL_VOICE_BASE_URL": "",
     }
     env.pop("ELECTRON_RUN_AS_NODE", None)

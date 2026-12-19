@@ -6,7 +6,7 @@ This guide covers running Content Engine on an AMD Radeon PC — for example the
 
 | Feature | AMD status |
 | --- | --- |
-| Five agents, storyboard, screenplay, review | ✅ (Ollama or any OpenAI-compatible writing service) |
+| Five agents, storyboard, screenplay, review | ✅ (local Ollama) |
 | Narration (Kokoro / Piper), score, mix, captions | ✅ |
 | Mastering, 60 fps smooth playback, delivery, ProRes | ✅ |
 | AI keyframes (SD/SDXL checkpoints) | ✅ via **external ComfyUI built for AMD** |
@@ -93,10 +93,10 @@ LTX-2.5 is a **22B-parameter joint audio-video DiT with a Gemma-4 12B text encod
 ## 2. Point Content Engine at it
 
 1. Start your ComfyUI build and confirm `http://127.0.0.1:8188/system_stats` shows your Radeon GPU.
-2. In the app, open **AI provider setup**:
-   - **ComfyUI endpoint:** `http://127.0.0.1:8188` (any port works; this is the default).
-   - **Image checkpoint:** the exact installed filename, e.g. `Realistic_Vision_V6.0_NV_B1_fp16.safetensors`.
-   - **Video workflow:** pick `workflows\ltx-video-api.json` from this project folder (the workflow file picker saves an absolute path).
+2. In the app, open **AI provider setup** and select the local ComfyUI pieces:
+   - **Installed image checkpoint:** the exact installed filename, e.g. `Realistic_Vision_V6.0_NV_B1_fp16.safetensors`.
+   - **Video API workflow:** pick `workflows\ltx-video-api.json` from this project folder (the workflow file picker saves an absolute path).
+   The auto-detected endpoint is `http://127.0.0.1:8188`; to run ComfyUI on another loopback port, set `CONTENT_ENGINE_COMFY_BASE_URL` in `provider.env` (below).
 3. In the brief, choose **AI-generated video → ComfyUI · LTX native AI video**. Leave **Wan 2.2** alone — the UI labels it CUDA/NVIDIA because it is.
 4. Leave `CONTENT_ENGINE_COMFY_DEVICE` alone — it only governs the *managed* launch; an external endpoint controls its own device.
 5. Optional: set `CONTENT_ENGINE_COMFY_VRAM_PROFILE` (`speed` | `balanced` | `quality`) to trade render speed for the chance to fit large video models into 16 GB VRAM. Like `CONTENT_ENGINE_COMFY_DEVICE` it only governs the *managed* launch. Full details in [VRAM & speed profiles](#vram--speed-profiles).

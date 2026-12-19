@@ -16,8 +16,8 @@ const env = {
   CONTENT_ENGINE_DESKTOP_SMOKE: '1',
   CONTENT_ENGINE_DESKTOP_DATA_DIR: path.join(testRoot, 'data'),
   CONTENT_ENGINE_DESKTOP_SMOKE_REPORT: report,
-  CONTENT_MACHINE_LLM_API_KEY: '',
-  CONTENT_MACHINE_IMAGE_API_KEY: '',
+  CONTENT_MACHINE_LLM_BASE_URL: '',
+  CONTENT_ENGINE_LOCAL_VOICE_BASE_URL: '',
 };
 for (const name of ['CONTENT_ENGINE_LOCAL_SERVICES_ROOT', 'CONTENT_ENGINE_DESKTOP_VIDEO_ARTIFACT', 'CONTENT_ENGINE_DESKTOP_SMOKE_SCREENSHOT']) {
   if (env[name]) env[name] = path.resolve(root, env[name]);
@@ -55,12 +55,12 @@ try {
   if (process.env.CONTENT_ENGINE_DESKTOP_AUTONOMOUS_SMOKE === '1' && (!result.autonomousControls?.enabled || !result.autonomousControls?.blankDirection || !result.autonomousControls?.normalPromptPreserved || !result.autonomousControls?.creativeDelegation || !result.autonomousResultVisible || result.contentGeneration?.autonomy?.source !== 'Local intelligence' || result.contentGeneration?.autonomy?.concept?.prompt !== result.contentGeneration?.generatedPrompt || result.contentGeneration?.generatedPrompt?.length < 40 || result.contentGeneration?.studioApproval !== null || result.browserErrors?.length)) {
     throw new Error(`Desktop autonomous creation failed: ${JSON.stringify(result)}`);
   }
-  if (process.env.CONTENT_ENGINE_DESKTOP_COMFY_SMOKE === '1' && (!result.localCompute?.aiImagesEnabled || result.localCompute?.imageProvider !== 'comfy' || result.contentGeneration?.aiKeyframes < 1 || result.contentGeneration?.aiKeyframeProvider !== 'comfy')) {
+  if (process.env.CONTENT_ENGINE_DESKTOP_COMFY_SMOKE === '1' && (!result.localCompute?.aiImagesEnabled || result.contentGeneration?.aiKeyframes < 1 || result.contentGeneration?.aiKeyframeProvider !== 'comfy')) {
     throw new Error(`Desktop ComfyUI generation did not use the installed model: ${JSON.stringify(result)}`);
   }
   if (process.env.CONTENT_ENGINE_DESKTOP_VIDEO_SMOKE === '1') {
     const shot = result.contentGeneration?.aiVideoShots?.[0];
-    if ((process.argv[2] && result.packaged !== true) || result.videoInstallation?.status !== 'ready' || result.videoInstallation?.files?.length !== 2 || result.localCompute?.videoMode !== 'ai-video' || result.localCompute?.videoProvider !== 'comfy' || result.contentGeneration?.status !== 'completed' || result.contentGeneration?.videoGenerationMode !== 'ComfyUI AI video' || result.contentGeneration?.aiVideoWarnings?.length || result.contentGeneration?.aiVideoShots?.length !== result.contentGeneration?.shots || shot?.provider !== 'ComfyUI' || shot?.model !== 'LTX Video 2B 0.9.5' || shot?.generationFrames !== 25 || result.contentGeneration?.videoBytes < 1000) {
+    if ((process.argv[2] && result.packaged !== true) || result.videoInstallation?.status !== 'ready' || result.videoInstallation?.files?.length !== 2 || result.localCompute?.videoMode !== 'ai-video' || result.contentGeneration?.status !== 'completed' || result.contentGeneration?.videoGenerationMode !== 'ComfyUI AI video' || result.contentGeneration?.aiVideoWarnings?.length || result.contentGeneration?.aiVideoShots?.length !== result.contentGeneration?.shots || shot?.provider !== 'ComfyUI' || shot?.model !== 'LTX Video 2B 0.9.5' || shot?.generationFrames !== 25 || result.contentGeneration?.videoBytes < 1000) {
       throw new Error(`Desktop LTX generation did not use native AI video: ${JSON.stringify(result)}`);
     }
     if (Number(process.env.CONTENT_ENGINE_DESKTOP_SMOKE_DURATION || 8) > 1) {

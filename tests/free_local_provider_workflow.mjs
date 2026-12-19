@@ -18,13 +18,17 @@ const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 let writingRequests = 0;
 let speechRequests = 0;
 const agentRequests = [];
+const credentialsSeen = [];
 
 const provider = createServer(async (req, res) => {
   let body = '';
   for await (const chunk of req) body += chunk;
+  if (req.headers.authorization) credentialsSeen.push(`${req.method} ${req.url}: ${req.headers.authorization}`);
   if (req.method === 'POST' && req.url === '/v1/chat/completions') {
     const payload = JSON.parse(body);
-    if (req.headers.authorization !== 'Bearer ollama' || payload.model !== 'qwen3:8b' || payload.response_format?.type !== 'json_object') {
+    // Local-only contract: the loopback Ollama endpoint needs no credentials and no
+    // request may carry any Authorization header.
+    if (req.headers.authorization || payload.model !== 'qwen3:8b' || payload.response_format?.type !== 'json_object') {
       res.writeHead(401); res.end(); return;
     }
     writingRequests += 1;
@@ -35,7 +39,7 @@ const provider = createServer(async (req, res) => {
     let result;
     if (agent === 1) result = { ...input.fallback, title: 'Local Light', logline: 'A locally written journey through living light.' };
     else if (agent === 2) result = { ...input.fallback, beats: input.fallback.beats.map((beat) => ({ ...beat, narration: 'A new story wakes in local light.' })) };
-    else if (agent === 3) result = { shots: input.shots.map((shot) => ({ ...shot, visual_prompt: `Connected local direction: ${shot.visual_prompt}` })) };
+    else if (agent === 3) result = { shots: input.shots.map((shot) => ({ ...shot, visual_prompt: `Local Ollama direction: ${shot.visual_prompt}` })) };
     else if (agent === 4) result = { ...input.fallback, title: 'Local Light — neural score direction' };
     else if (agent === 5) result = { approved: true, producer_note: 'All five local agent handoffs are complete.', deliverables: ['H.264 master', 'WAV narration', 'Production JSON'] };
     else { res.writeHead(400); res.end(); return; }
@@ -43,13 +47,13 @@ const provider = createServer(async (req, res) => {
     res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: JSON.stringify(result) } }] }));
     return;
   }
-  if (req.method === 'POST' && req.url === '/v1/audio/speech') {
+  if (req.method === 'POST' && req.url === '/synthesize') {
     const payload = JSON.parse(body);
-    if (req.headers.authorization !== 'Bearer kokoro' || payload.model !== 'kokoro-82m' || payload.voice !== 'marin' || !payload.input || payload.response_format !== 'wav') {
+    if (req.headers.authorization || payload.voice !== 'marin' || !payload.text) {
       res.writeHead(401); res.end(); return;
     }
     speechRequests += 1;
-    res.writeHead(200, { 'Content-Type': 'audio/wav' });
+    res.writeHead(200, { 'Content-Type': 'audio/wav', 'X-Content-Engine-Variation': 'unsupported' });
     res.end(wav);
     return;
   }
@@ -64,8 +68,10 @@ const server = spawn(process.execPath, ['server/index.mjs'], {
   env: {
     ...process.env,
     CONTENT_ENGINE_DATA_DIR: dataDir, CONTENT_ENGINE_API_PORT: String(apiPort), CONTENT_ENGINE_PYTHON: python,
-    CONTENT_MACHINE_LLM_API_KEY: '', CONTENT_MACHINE_IMAGE_API_KEY: '', CONTENT_ENGINE_VIDEO_API_KEY: '', RUNWAYML_API_SECRET: '', CONTENT_ENGINE_AUDIO_API_KEY: '',
-    CONTENT_ENGINE_LOCAL_VOICE_BASE_URL: '', CONTENT_ENGINE_COMFY_BASE_URL: '', CONTENT_ENGINE_COMFY_CHECKPOINT: '',
+    // Hermetic: explicitly clear the loopback model endpoints so a developer machine's
+    // managed Ollama/Kokoro installs can never satisfy this suite by accident.
+    CONTENT_MACHINE_LLM_BASE_URL: '', CONTENT_ENGINE_LOCAL_VOICE_BASE_URL: '',
+    CONTENT_ENGINE_COMFY_BASE_URL: '', CONTENT_ENGINE_COMFY_CHECKPOINT: '',
     CONTENT_ENGINE_COMFY_IMAGE_WORKFLOW: '', CONTENT_ENGINE_COMFY_VIDEO_WORKFLOW: '',
   },
   stdio: ['ignore', 'pipe', 'pipe'],
@@ -88,22 +94,26 @@ try {
   }
   const localOnly = await request('/api/content-engine/providers', {
     method: 'PUT', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ settings: { CONTENT_MACHINE_LLM_BASE_URL: 'http://127.0.0.1:11434/v1', CONTENT_MACHINE_LLM_MODEL: 'qwen3:8b' }, secrets: { CONTENT_MACHINE_LLM_API_KEY: 'ollama' }, clearKeys: ['CONTENT_MACHINE_IMAGE_API_KEY', 'CONTENT_ENGINE_AUDIO_API_KEY'] }),
+    body: JSON.stringify({
+      settings: { CONTENT_MACHINE_LLM_BASE_URL: 'http://127.0.0.1:11434/v1', CONTENT_MACHINE_LLM_MODEL: 'qwen3:8b', CONTENT_ENGINE_LOCAL_VOICE_BASE_URL: '' },
+      // Legacy credential payloads are ignored by the local-only API and must never surface.
+      secrets: { CONTENT_MACHINE_LLM_API_KEY: 'never-return-this-credential' }, clearKeys: ['CONTENT_MACHINE_IMAGE_API_KEY', 'CONTENT_ENGINE_AUDIO_API_KEY'],
+    }),
   });
-  if (localOnly.engine.openAIImageConfigured || localOnly.engine.audioConfigured) throw new Error('The local Ollama placeholder leaked into cloud image or narration readiness.');
-  if (Object.hasOwn(localOnly.settings, 'CONTENT_MACHINE_LLM_API_KEY') || Object.hasOwn(localOnly, 'secrets')) throw new Error('Provider API exposed the local writing credential.');
+  if (localOnly.engine.imageConfigured || localOnly.engine.videoConfigured || localOnly.engine.audioConfigured) throw new Error('Local writing readiness leaked into picture, video, or narration readiness.');
+  if (!localOnly.engine.llmConfigured || !localOnly.configured.llm) throw new Error('The loopback Ollama writing endpoint was not recognized.');
+  if (Object.hasOwn(localOnly.settings, 'CONTENT_MACHINE_LLM_API_KEY') || Object.hasOwn(localOnly, 'secrets') || JSON.stringify(localOnly).includes('never-return-this-credential')) throw new Error('Provider API exposed the local writing credential.');
 
   const saved = await request('/api/content-engine/providers', {
     method: 'PUT', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       settings: {
         CONTENT_MACHINE_LLM_BASE_URL: `${mockUrl}/v1`, CONTENT_MACHINE_LLM_MODEL: 'qwen3:8b',
-        CONTENT_ENGINE_AUDIO_BASE_URL: `${mockUrl}/v1`, CONTENT_ENGINE_AUDIO_MODEL: 'kokoro-82m',
+        CONTENT_ENGINE_LOCAL_VOICE_BASE_URL: mockUrl, CONTENT_ENGINE_LOCAL_VOICE_NAME: 'af_sarah',
       },
-      secrets: { CONTENT_MACHINE_LLM_API_KEY: 'ollama', CONTENT_ENGINE_AUDIO_API_KEY: 'kokoro' },
     }),
   });
-  if (!saved.configured.llm || !saved.configured.audio || Object.hasOwn(saved.settings, 'CONTENT_ENGINE_AUDIO_API_KEY') || Object.hasOwn(saved, 'secrets')) throw new Error('Managed provider settings were not saved safely.');
+  if (!saved.configured.llm || !saved.configured.audio || Object.hasOwn(saved.settings, 'CONTENT_ENGINE_AUDIO_API_KEY') || Object.hasOwn(saved, 'secrets')) throw new Error('Managed local service settings were not saved safely.');
 
   const created = await request('/api/content-projects', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -116,7 +126,7 @@ try {
     await delay(250);
   }
   if (production.status !== 'completed') throw new Error(`${JSON.stringify(production)}\n${logs}`);
-  if (production.package.agents.length !== 5 || production.package.agents.some((agent) => agent.source !== 'Connected AI')) throw new Error(`Not all agents used connected writing: ${JSON.stringify(production.package.agents)}`);
+  if (production.package.agents.length !== 5 || production.package.agents.some((agent) => agent.source !== 'Connected AI')) throw new Error(`Not all agents used local model writing: ${JSON.stringify(production.package.agents)}`);
   if (writingRequests !== 5 || agentRequests.join(',') !== '1,2,3,4,5') throw new Error(`Unexpected agent calls: ${agentRequests}`);
 
   await request(`/api/content-projects/${created.id}/audio/mix`, {
@@ -128,17 +138,19 @@ try {
     if (production.status !== 'running') break;
     await delay(250);
   }
-  if (production.status !== 'completed' || production.media.audio.narrationMode !== 'ai' || production.media.audio.narrationProvider !== 'kokoro-82m' || speechRequests !== 1) throw new Error(`Kokoro narration contract failed: ${JSON.stringify(production)}`);
+  if (production.status !== 'completed' || production.media.audio.narrationMode !== 'ai' || production.media.audio.narrationProvider !== 'kokoro-82m' || speechRequests !== 1) throw new Error(`Local Kokoro narration contract failed: ${JSON.stringify(production)}`);
   const projectRoot = path.join(dataDir, 'content_engine', 'projects', created.id);
   const narration = await readFile(path.join(projectRoot, 'narration', 'shot-01-source.wav'));
-  if (narration.length < 1000 || narration.subarray(0, 4).toString() !== 'RIFF') throw new Error('Speech provider did not save a valid WAV.');
+  if (narration.length < 1000 || narration.subarray(0, 4).toString() !== 'RIFF') throw new Error('The local voice service did not save a valid WAV.');
+  if (credentialsSeen.length) throw new Error(`Local model requests carried credentials: ${JSON.stringify(credentialsSeen)}`);
 
   const report = {
-    fiveConnectedAgents: agentRequests,
+    fiveLocalAgents: agentRequests,
     writingRequests,
     speechRequests,
+    credentialsSentToLoopbackServices: credentialsSeen,
     secretExclusion: true,
-    ollamaKeyIsolatedFromCloudProviders: true,
+    localWritingIsolatedFromPictureAndNarration: true,
     narrationProvider: production.media.audio.narrationProvider,
     narrationWavBytes: narration.length,
     mixedAudioBytes: (await stat(path.join(projectRoot, 'mixed-audio.wav'))).size,

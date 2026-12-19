@@ -16,7 +16,6 @@ from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont
 from .ffmpeg import FFmpeg
 from .audio import AudioMixer
 
-from .images import ImageClient
 from .comfy import ComfyUIClient
 from .models import ProductionSpec, Shot
 from .temporal import (
@@ -24,7 +23,6 @@ from .temporal import (
     WARP_DISAGREEMENT_THRESHOLD, WARP_RESIDUAL_THRESHOLD,
     TemporalAnalyzer, compare_boundary_motion,
 )
-from .video_provider import VideoClient
 from .wan_quality import choose_take
 from .cadence import normalize_wan, smooth_playback, verify_timeline
 
@@ -79,9 +77,7 @@ class CinematicRenderer:
     def __init__(self, project_root: Path) -> None:
         self.project_root = project_root
         self.ffmpeg = FFmpeg(project_root).binary
-        self.images = ImageClient()
         self.comfy = ComfyUIClient()
-        self.video = VideoClient()
 
     def render(self, job_root: Path, spec: ProductionSpec, shots: list[Shot], sound: dict, progress: Progress, shot_indexes: set[int] | None = None, audio_settings: dict | None = None, resume: bool = False, finishing_look: str = "neutral") -> dict:
         if finishing_look not in {"neutral", "filmic"}:
@@ -110,21 +106,16 @@ class CinematicRenderer:
                 source = extracted
             if not source and spec.use_ai_images and not self._wan_continues(spec, shot, index):
                 try:
-                    if spec.image_provider == "comfy":
-                        init_image = None
-                        if spec.consistency_mode == "high" and index > 0:
-                            previous_keyframe = frames_dir / f"ai-{index:02d}.png"
-                            if previous_keyframe.exists():
-                                init_image = previous_keyframe
-                        source = self.comfy.generate_image(
-                            shot.visual_prompt, spec.aspect_ratio, ai_path, seed=index + 1,
-                            init_image=init_image,
-                            denoise=float(os.environ.get("CONTENT_ENGINE_KEYFRAME_REFINE", "0.68")) if init_image else 1.0,
-                        )
-                    elif self.images.enabled:
-                        source = self.images.generate(shot.visual_prompt, spec.aspect_ratio, ai_path)
-                    else:
-                        raise RuntimeError("The selected AI image provider is not configured.")
+                    init_image = None
+                    if spec.consistency_mode == "high" and index > 0:
+                        previous_keyframe = frames_dir / f"ai-{index:02d}.png"
+                        if previous_keyframe.exists():
+                            init_image = previous_keyframe
+                    source = self.comfy.generate_image(
+                        shot.visual_prompt, spec.aspect_ratio, ai_path, seed=index + 1,
+                        init_image=init_image,
+                        denoise=float(os.environ.get("CONTENT_ENGINE_KEYFRAME_REFINE", "0.68")) if init_image else 1.0,
+                    )
                 except Exception as exc:
                     ai_failures.append(f"Shot {index + 1}: {type(exc).__name__}")
             clean_frame = self._keyframe(spec, shot, index, source, job_root, branded=False)
@@ -239,10 +230,6 @@ class CinematicRenderer:
                         reference = subject_anchor
                         reference_source = "subject-anchor"
                         anchor_role = "primary-reference"
-                    if reference is None and spec.video_provider != "comfy":
-                        scene_reference = frames_dir / f"scene-{index + 1:02d}.png"
-                        reference = scene_reference if scene_reference.exists() else None
-                        reference_source = "scene-keyframe" if reference else None
                     active_anchor = subject_anchor if uses_anchor and shot.continuity_mode == "previous-and-anchor" and subject_anchor and reference and subject_anchor.resolve() != reference.resolve() else None
                     direction = shot.generation_prompt(spec.continuity_bible)
                     if spec.wan_movie:
@@ -270,41 +257,38 @@ class CinematicRenderer:
                     checkpoint = clips_dir / f"shot-{index + 1:02d}.task.json"
                     if not resume:
                         checkpoint.unlink(missing_ok=True)
-                    if spec.video_provider == "comfy":
-                        def generate(prompt, output, task, seed):
-                            return self.comfy.generate_video(
-                                prompt, spec.aspect_ratio, shot.duration, output, reference, provider_progress, task,
-                                seed=seed, quality=spec.quality, reference_strength=spec.reference_strength,
-                                subject_anchor=active_anchor, subject_anchor_strength=spec.subject_anchor_strength,
-                                video_model=spec.video_model, motion_context_frames=context_frames,
-                            )
+                    def generate(prompt, output, task, seed):
+                        return self.comfy.generate_video(
+                            prompt, spec.aspect_ratio, shot.duration, output, reference, provider_progress, task,
+                            seed=seed, quality=spec.quality, reference_strength=spec.reference_strength,
+                            subject_anchor=active_anchor, subject_anchor_strength=spec.subject_anchor_strength,
+                            video_model=spec.video_model, motion_context_frames=context_frames,
+                        )
 
-                        if spec.wan_movie and spec.auto_retake:
-                            details, direction, used_seed = choose_take(
-                                self.ffmpeg, spec, shot, clean_target, checkpoint, direction, reference,
-                                context_frames, generate, progress, resume,
-                            )
-                        else:
-                            used_seed = shot.seed
-                            details = generate(direction, clean_target, checkpoint, used_seed)
-                        details["referenceSource"] = reference_source if details.get("referenceGuided") else "text-only"
-                        anchor_applied = bool(details.get("subjectAnchorGuided") or anchor_role)
-                        details["subjectAnchorSource"] = subject_anchor_source if anchor_applied else None
-                        details["subjectAnchorRole"] = "persistent-secondary-reference" if details.get("subjectAnchorGuided") else anchor_role
-                        details["subjectAnchorAsset"] = spec.subject_anchor_asset or None if anchor_applied else None
-                        details["continuityMode"] = shot.continuity_mode
-                        details["cameraDirection"] = shot.camera_direction()
-                        details["generationSeed"] = used_seed
-                        details["directionSha256"] = hashlib.sha256(direction.encode("utf-8")).hexdigest()
-                        native_target = clean_clips_dir / f"shot-{index + 1:02d}-native.mp4"
-                        shutil.copy2(clean_target, native_target)
-                        details["nativeVideoName"] = native_target.name
-                        if index == 0 and subject_anchor is None and spec.subject_anchor_strength > 0 and not spec.subject_anchor_asset:
-                            subject_anchor = frames_dir / "subject-anchor.png"
-                            self._extract_reference_frame(native_target, subject_anchor)
-                            subject_anchor_source = "first-shot-first-frame"
+                    if spec.wan_movie and spec.auto_retake:
+                        details, direction, used_seed = choose_take(
+                            self.ffmpeg, spec, shot, clean_target, checkpoint, direction, reference,
+                            context_frames, generate, progress, resume,
+                        )
                     else:
-                        details = self.video.generate(direction, spec.aspect_ratio, shot.duration, clean_target, reference, provider_progress, checkpoint=checkpoint)
+                        used_seed = shot.seed
+                        details = generate(direction, clean_target, checkpoint, used_seed)
+                    details["referenceSource"] = reference_source if details.get("referenceGuided") else "text-only"
+                    anchor_applied = bool(details.get("subjectAnchorGuided") or anchor_role)
+                    details["subjectAnchorSource"] = subject_anchor_source if anchor_applied else None
+                    details["subjectAnchorRole"] = "persistent-secondary-reference" if details.get("subjectAnchorGuided") else anchor_role
+                    details["subjectAnchorAsset"] = spec.subject_anchor_asset or None if anchor_applied else None
+                    details["continuityMode"] = shot.continuity_mode
+                    details["cameraDirection"] = shot.camera_direction()
+                    details["generationSeed"] = used_seed
+                    details["directionSha256"] = hashlib.sha256(direction.encode("utf-8")).hexdigest()
+                    native_target = clean_clips_dir / f"shot-{index + 1:02d}-native.mp4"
+                    shutil.copy2(clean_target, native_target)
+                    details["nativeVideoName"] = native_target.name
+                    if index == 0 and subject_anchor is None and spec.subject_anchor_strength > 0 and not spec.subject_anchor_asset:
+                        subject_anchor = frames_dir / "subject-anchor.png"
+                        self._extract_reference_frame(native_target, subject_anchor)
+                        subject_anchor_source = "first-shot-first-frame"
                     if spec.wan_movie:
                         progress({"stage": "render", "message": f"Checking frame cadence for shot {shot.number}"})
                         normalized = clean_target.with_suffix(".normalized.mp4")
@@ -316,7 +300,7 @@ class CinematicRenderer:
                         self._normalize_generated_shot(clean_target, shot, (width, height), fingerprint=fingerprint)
                     shutil.copy2(clean_target, target)
                     self._mark_clip_complete(target, shot, fingerprint)
-                    provider_record = {"shot": shot.number, "provider": "ComfyUI" if spec.video_provider == "comfy" else "Runway", **details}
+                    provider_record = {"shot": shot.number, "provider": "ComfyUI", **details}
                     generated_clips = [item for item in generated_clips if item["shot"] != shot.number]
                     generated_clips.append(provider_record)
                     provider_path = clips_dir / f"shot-{index + 1:02d}.provider.json"
@@ -344,7 +328,7 @@ class CinematicRenderer:
         master = job_root / "master.mp4"
         clean_master = job_root / "clean-master.mp4"
         generated_clips.sort(key=lambda item: item["shot"])
-        blend_seams = bool(generated_clips) and spec.video_provider == "comfy" and spec.seam_blending and len(shots) > 1
+        blend_seams = bool(generated_clips) and spec.seam_blending and len(shots) > 1
         for label, directory, output in (("branded", clips_dir, master), ("clean", clean_clips_dir, clean_master)):
             progress({"stage": "master", "percent": 96, "message": f"Mastering the {label} film and synchronized audio"})
             self._assemble_master(job_root, directory, output, mixed_audio, shots, spec, blend_seams, label, finishing_look)
@@ -397,7 +381,7 @@ class CinematicRenderer:
             "continuityWarnings": continuity_warnings,
             "seamBlending": blend_seams,
             "seamFrames": 6 if blend_seams else 0,
-            "videoGenerationMode": ("ComfyUI AI video" if spec.video_provider == "comfy" else "Runway AI video") if generated_clips and not video_failures else "Mixed AI/local" if generated_clips else "Local animated keyframes",
+            "videoGenerationMode": "ComfyUI AI video" if generated_clips and not video_failures else "Mixed AI/local" if generated_clips else "Local animated keyframes",
             "audioName": mixed_audio.name,
             "audio": audio_metadata,
             "finishing": {"look": finishing_look, "grainAndVignette": finishing_look == "filmic", "colorPrimaries": "BT.709", "transferCharacteristics": "BT.709", "matrixCoefficients": "BT.709", "audioSampleRate": 48000},
@@ -481,7 +465,7 @@ class CinematicRenderer:
         temporary.replace(output)
 
     def _continuity_report(self, job_root: Path, spec: ProductionSpec, shots: list[Shot], clean_clips_dir: Path, blend_seams: bool) -> dict | None:
-        if spec.video_mode != "ai-video" or spec.video_provider != "comfy" or not list(clean_clips_dir.glob("shot-*-native.mp4")):
+        if spec.video_mode != "ai-video" or not list(clean_clips_dir.glob("shot-*-native.mp4")):
             return None
         shot_metrics = []
         temporal_analyzer = TemporalAnalyzer(self.ffmpeg)

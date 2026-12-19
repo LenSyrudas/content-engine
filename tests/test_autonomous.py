@@ -98,7 +98,7 @@ class AutonomousCreationTests(unittest.TestCase):
         self.assertGreater(len(invalid.prompt), 40)
 
     def test_plan_freezes_concept_for_resume_and_keeps_five_agents(self):
-        with tempfile.TemporaryDirectory(dir=PROJECT / "diagnostics") as temporary, patch.dict(os.environ, {"CONTENT_MACHINE_LLM_API_KEY": "", "CONTENT_MACHINE_IMAGE_API_KEY": ""}):
+        with tempfile.TemporaryDirectory(dir=PROJECT / "diagnostics") as temporary, patch.dict(os.environ, {"CONTENT_MACHINE_LLM_BASE_URL": "", "CONTENT_ENGINE_LOCAL_VOICE_BASE_URL": ""}):
             root = Path(temporary)
             spec = self.make_spec(videoMode="local", videoProvider="runway", videoModel="auto", duration=1)
             first = ContentEngine(PROJECT).plan(root, spec)

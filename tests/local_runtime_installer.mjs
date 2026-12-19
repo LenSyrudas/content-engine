@@ -57,11 +57,8 @@ server = spawn(process.execPath, ['server/index.mjs'], {
     CONTENT_ENGINE_COMFY_VIDEO_WORKFLOW: '',
     CONTENT_ENGINE_COMFY_POLL_INTERVAL: '0.5',
     CONTENT_ENGINE_LOCAL_VOICE_BASE_URL: '',
-    CONTENT_MACHINE_LLM_API_KEY: '',
-    CONTENT_MACHINE_IMAGE_API_KEY: '',
-    CONTENT_ENGINE_VIDEO_API_KEY: '',
-    CONTENT_ENGINE_AUDIO_API_KEY: '',
-    RUNWAYML_API_SECRET: '',
+    CONTENT_MACHINE_LLM_BASE_URL: '',
+    CONTENT_ENGINE_LOCAL_VOICE_BASE_URL: '',
   },
   stdio: ['ignore', 'pipe', 'pipe'],
 });

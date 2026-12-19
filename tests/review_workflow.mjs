@@ -11,7 +11,7 @@ const api = `http://127.0.0.1:${port}`;
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const server = spawn(process.execPath, ['server/index.mjs'], {
   cwd: root,
-  env: { ...process.env, CONTENT_ENGINE_DATA_DIR: dataDir, CONTENT_ENGINE_API_PORT: String(port), CONTENT_MACHINE_LLM_API_KEY: '', CONTENT_MACHINE_IMAGE_API_KEY: '' },
+  env: { ...process.env, CONTENT_ENGINE_DATA_DIR: dataDir, CONTENT_ENGINE_API_PORT: String(port), CONTENT_MACHINE_LLM_BASE_URL: '', CONTENT_ENGINE_LOCAL_VOICE_BASE_URL: '' },
   stdio: ['ignore', 'pipe', 'pipe'],
 });
 let logs = '';

@@ -24,7 +24,7 @@ async function start() {
   child = spawn(process.execPath, ['server/index.mjs'], {
     cwd: root, stdio: 'inherit',
     env: { ...process.env, CONTENT_ENGINE_DATA_DIR: data, CONTENT_ENGINE_API_PORT: String(port),
-      CONTENT_MACHINE_LLM_API_KEY: '', CONTENT_MACHINE_IMAGE_API_KEY: '',
+      CONTENT_MACHINE_LLM_BASE_URL: '', CONTENT_ENGINE_LOCAL_VOICE_BASE_URL: '',
       CONTENT_ENGINE_COMFY_VIDEO_WORKFLOW: video && !wan ? path.join(root, 'workflows', 'ltx-video-api.json') : '',
       CONTENT_ENGINE_COMPACT_IMAGES: '1',
       CONTENT_ENGINE_PYTHON: path.join(root, '.runtime', 'python', 'python.exe') },

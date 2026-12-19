@@ -1,33 +1,12 @@
 import { useEffect, useState } from 'react';
-import { Check, KeyRound, LoaderCircle, Save, ShieldCheck } from 'lucide-react';
+import { Check, LoaderCircle, Save, ShieldCheck } from 'lucide-react';
 import ManagedServiceCard from './ManagedServiceCard';
-
-const PROVIDERS = [
-  {
-    id: 'llm', name: 'Cloud AI writing', description: 'Connected screenplay and creative-direction handoffs.',
-    key: 'CONTENT_MACHINE_LLM_API_KEY', base: 'CONTENT_MACHINE_LLM_BASE_URL', model: 'CONTENT_MACHINE_LLM_MODEL',
-  },
-  {
-    id: 'image', name: 'Cloud AI image content', description: 'OpenAI-compatible photographic or illustrated keyframes.',
-    key: 'CONTENT_MACHINE_IMAGE_API_KEY', base: 'CONTENT_MACHINE_IMAGE_BASE_URL', model: 'CONTENT_MACHINE_IMAGE_MODEL',
-  },
-  {
-    id: 'video', name: 'Runway AI video', description: 'Runway image-to-video or text-to-video generation for each shot.',
-    key: 'CONTENT_ENGINE_VIDEO_API_KEY', base: 'CONTENT_ENGINE_VIDEO_BASE_URL', model: 'CONTENT_ENGINE_VIDEO_MODEL', cost: true,
-  },
-  {
-    id: 'audio', name: 'Cloud AI narration', description: 'Generated speech, time-conformed to the approved screenplay.',
-    key: 'CONTENT_ENGINE_AUDIO_API_KEY', base: 'CONTENT_ENGINE_AUDIO_BASE_URL', model: 'CONTENT_ENGINE_AUDIO_MODEL',
-  },
-];
 
 export default function ProviderStudio({ onSaved }) {
   const [settings, setSettings] = useState({});
   const [configured, setConfigured] = useState({});
   const [workflows, setWorkflows] = useState({ image: false, video: false });
   const [workflowFiles, setWorkflowFiles] = useState({});
-  const [secrets, setSecrets] = useState({});
-  const [clearKeys, setClearKeys] = useState([]);
   const [loaded, setLoaded] = useState(false);
   const [busy, setBusy] = useState(false);
   const [runtimeBusy, setRuntimeBusy] = useState(false);
@@ -99,10 +78,6 @@ export default function ProviderStudio({ onSaved }) {
     setSettings((current) => ({ ...current, [key]: value }));
   }
 
-  function toggleClear(key) {
-    setClearKeys((current) => current.includes(key) ? current.filter((item) => item !== key) : [...current, key]);
-  }
-
   async function selectWorkflow(kind, file) {
     if (!file) return;
     setError('');
@@ -120,18 +95,15 @@ export default function ProviderStudio({ onSaved }) {
     setError('');
     setMessage('');
     try {
-      const enteredSecrets = Object.fromEntries(Object.entries(secrets).filter(([, value]) => value.trim()));
       const response = await fetch('/api/content-engine/providers', {
         method: 'PUT', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ settings, secrets: enteredSecrets, clearKeys, workflows: workflowFiles }),
+        body: JSON.stringify({ settings, workflows: workflowFiles }),
       });
       const data = await response.json();
-      if (!response.ok) throw new Error(data.error || 'Provider settings could not be saved.');
+      if (!response.ok) throw new Error(data.error || 'Local service settings could not be saved.');
       applyProviders(data);
       setWorkflowFiles({});
-      setSecrets({});
-      setClearKeys([]);
-      setMessage('Provider settings saved. Managed local services start automatically when a production needs them.');
+      setMessage('Local service settings saved. Managed local services start automatically when a production needs them.');
       onSaved(data.engine);
     } catch (caught) {
       setError(caught.message);
@@ -266,23 +238,13 @@ export default function ProviderStudio({ onSaved }) {
     <section className="provider-studio" aria-label="AI content provider setup">
       <div className="provider-studio-heading">
         <div><span className="step-number">AI</span><h2>Generate original picture & sound</h2></div>
-        <KeyRound size={19} />
+        <ShieldCheck size={19} />
       </div>
-      <p className="provider-studio-intro">Connect only the services you want to use. Cloud and local generation are optional; original local motion design remains available without keys or external models.</p>
-      <div className="provider-security-note"><ShieldCheck size={16} /><span>Credentials stay in this app’s local workspace and are never returned by the API. Cloud generation can incur charges; local generation uses your hardware and models.</span></div>
+      <p className="provider-studio-intro">Everything generates on this machine. Install the local services you want to use; original local motion design keeps working with nothing installed.</p>
+      <div className="provider-security-note"><ShieldCheck size={16} /><span>There are no API keys and no remote AI services. Prompts, assets, and generated content stay on this workstation; local generation uses your own hardware and models.</span></div>
       <div className="provider-setup-grid">
-        {PROVIDERS.map((provider) => <article className="provider-setup-card" key={provider.id}>
-          <div className="provider-setup-title"><div><h3>{provider.name}</h3><p>{provider.description}</p></div><span className={configured[provider.id] ? 'configured' : ''}>{configured[provider.id] ? 'Ready' : 'Not configured'}</span></div>
-          <label>API key<input type="password" autoComplete="off" spellCheck="false" value={secrets[provider.key] || ''} placeholder={configured[provider.id] ? 'Saved — enter a replacement' : 'Paste a provider API key'} onChange={(event) => setSecrets((current) => ({ ...current, [provider.key]: event.target.value }))} /></label>
-          {configured[provider.id] && <label className="provider-clear-key"><input type="checkbox" checked={clearKeys.includes(provider.key)} onChange={() => toggleClear(provider.key)} /> Clear this saved credential</label>}
-          <div className="provider-connection-fields">
-            <label>Endpoint<input value={settings[provider.base] || ''} onChange={(event) => update(provider.base, event.target.value)} /></label>
-            <label>Model<input value={settings[provider.model] || ''} onChange={(event) => update(provider.model, event.target.value)} /></label>
-          </div>
-          {provider.cost && <label>Optional estimated cost per generated second (USD)<input type="number" min="0" step="0.01" value={settings.CONTENT_ENGINE_VIDEO_COST_PER_SECOND || ''} onChange={(event) => update('CONTENT_ENGINE_VIDEO_COST_PER_SECOND', event.target.value)} placeholder="Used for estimates, not billing" /></label>}
-        </article>)}
         <ManagedServiceCard
-          kind="ollama" title="Local AI writing · zero subscription" description="All five agents use Qwen3 for original concepts, screenplays, shots, sound, and review."
+          kind="ollama" title="Install local writing (Ollama)" description="All five agents use Qwen3 for original concepts, screenplays, shots, sound, and review."
           model="Ollama + Qwen3 8B" runtime={localOllama} installation={localOllamaInstall} installed={configured.ollama}
           anyInstallerActive={anyInstallerActive} runtimeBusy={runtimeBusy} saveBusy={busy}
           onInstall={() => installManagedService('ollama')} onCancel={() => cancelManagedService('ollama')} onControl={(action) => controlManagedService('ollama', action)}
@@ -290,7 +252,7 @@ export default function ProviderStudio({ onSaved }) {
           legal="Ollama and Qwen licenses apply. Local generation avoids provider subscriptions but uses your hardware; review generated writing and model/output terms before client delivery."
         />
         <ManagedServiceCard
-          kind="kokoro" title="Local AI narration · zero subscription" description="Neural WAV speech with the existing 13 voice choices, conformed to every approved shot."
+          kind="kokoro" title="Install local narration (Kokoro)" description="Neural WAV speech with the existing 13 voice choices, conformed to every approved shot."
           model="Kokoro 82M" runtime={localKokoro} installation={localKokoroInstall} installed={configured.kokoro}
           anyInstallerActive={anyInstallerActive} runtimeBusy={runtimeBusy} saveBusy={busy}
           onInstall={() => installManagedService('kokoro')} onCancel={() => cancelManagedService('kokoro')} onControl={(action) => controlManagedService('kokoro', action)}
@@ -298,7 +260,7 @@ export default function ProviderStudio({ onSaved }) {
           legal="Kokoro ONNX uses MIT; the Kokoro model uses Apache-2.0. Synthetic narration is disclosed. No cloning or training occurs; review voice, consent, and output-use requirements."
         />
         <article className="provider-setup-card local-provider-card">
-          <div className="provider-setup-title"><div><h3>ComfyUI picture generation</h3><p>Local images and model-specific video workflows on your own hardware.</p></div><span className={configured.comfyImage || configured.comfyVideo ? 'configured' : ''}>{configured.comfyImage || configured.comfyVideo ? 'Ready' : 'Not configured'}</span></div>
+          <div className="provider-setup-title"><div><h3>Install local ComfyUI (images & video)</h3><p>Local images and model-specific video workflows on your own hardware.</p></div><span className={configured.comfyImage || configured.comfyVideo ? 'configured' : ''}>{configured.comfyImage || configured.comfyVideo ? 'Ready' : 'Not configured'}</span></div>
           <div className="local-runtime-controls">
             <div className="local-installer" aria-live="polite">
               <div className="local-installer-heading"><div><strong>One-click local GPU setup</strong><span>{localComfyInstall?.status === 'idle' && localComfy?.installations?.directml?.available ? 'Installed · verification available' : localComfyInstall?.stage || 'Not installed'}</span></div><span>{localComfyInstall?.percent || 0}%</span></div>
@@ -316,7 +278,6 @@ export default function ProviderStudio({ onSaved }) {
             <div className="local-runtime-actions"><button className="secondary-button" disabled={anyInstallerActive || runtimeBusy || busy} onClick={() => controlLocalComfy('start')}>{runtimeBusy ? <LoaderCircle className="spin" size={15} /> : null}{runtimeBusy ? 'Starting…' : `Start ${settings.CONTENT_ENGINE_COMFY_DEVICE === 'cpu' ? 'CPU' : 'DirectML'} ComfyUI`}</button>{localComfy?.managed && localComfy.running && <button className="secondary-button" disabled={anyInstallerActive || runtimeBusy} onClick={() => controlLocalComfy('stop')}>Stop local ComfyUI</button>}</div>
             <small>DirectML is the default and does not require NVML. Switching backends stops the managed service first. External ComfyUI services are left running.</small>
           </div>
-          <label>ComfyUI endpoint<input value={settings.CONTENT_ENGINE_COMFY_BASE_URL || ''} onChange={(event) => update('CONTENT_ENGINE_COMFY_BASE_URL', event.target.value)} placeholder="http://127.0.0.1:8188" /></label>
           <label>Installed image checkpoint<input list="local-comfy-checkpoints" value={settings.CONTENT_ENGINE_COMFY_CHECKPOINT || ''} onChange={(event) => update('CONTENT_ENGINE_COMFY_CHECKPOINT', event.target.value)} placeholder="Exact .safetensors filename, or use an image workflow" /><datalist id="local-comfy-checkpoints">{localComfy?.checkpoints?.map((checkpoint) => <option value={checkpoint} key={checkpoint} />)}</datalist></label>
           <label>Image API workflow JSON<input type="file" accept=".json,application/json" onChange={async (event) => { const file = event.target.files[0]; try { await selectWorkflow('image', file); } finally { event.target.value = ''; } }} /><small>{workflowFiles.image ? 'New image workflow ready to save' : workflows.image ? 'Saved image API workflow' : 'Optional when a checkpoint is entered'}</small></label>
           <label>Video API workflow JSON<input type="file" accept=".json,application/json" onChange={async (event) => { const file = event.target.files[0]; try { await selectWorkflow('video', file); } finally { event.target.value = ''; } }} /><small>{workflowFiles.video ? 'New video workflow ready to save' : workflows.video ? 'Saved video API workflow · video ready' : 'Required for ComfyUI video'}</small></label>
@@ -339,12 +300,6 @@ export default function ProviderStudio({ onSaved }) {
             <small>Requires the DirectML runtime above, internet, and enough free disk for the downloads plus an installed copy. Installing one model retains the other. Every model is SHA-256 verified before installation.</small>
             {selectedVideoModel === 'wan22' ? <small>Wan 2.2 TI2V-5B · Apache 2.0. Choose Wan under Local video model after setup.</small> : selectedVideoModel === 'ltx25' ? <small>LTX-2.5 uses the LTX-2.x Community License — free for commercial and production use under $10M annual revenue (higher revenue requires a paid agreement). No weights are redistributed here; you accept Lightricks' license on HuggingFace before downloading.</small> : selectedVideoModel === 'ltx23' ? <small>LTX-2.3 uses the LTX-2 Community License — free for commercial and production use under $10M annual revenue (higher revenue requires a paid agreement). No weights are redistributed here; you accept Lightricks' license on HuggingFace before downloading.</small> : <small>LTX Video uses an Open RAIL-M license. Commercial use is subject to its restrictions, including machine-generated-content disclosure in bot-like contexts. Do not create non-consensual impersonation; you are responsible for lawful model use and generated outputs.</small>}
           </div>
-        </article>
-        <article className="provider-setup-card local-provider-card">
-          <div className="provider-setup-title"><div><h3>Local neural narration</h3><p>Offline WAV synthesis through your Piper-compatible service and licensed voice models.</p></div><span className={configured.localVoice ? 'configured' : ''}>{configured.localVoice ? 'Ready' : 'Not configured'}</span></div>
-          <label>Voice service endpoint<input value={settings.CONTENT_ENGINE_LOCAL_VOICE_BASE_URL || ''} onChange={(event) => update('CONTENT_ENGINE_LOCAL_VOICE_BASE_URL', event.target.value)} placeholder="http://127.0.0.1:5000" /></label>
-          <label>Default voice model<input value={settings.CONTENT_ENGINE_LOCAL_VOICE_NAME || ''} onChange={(event) => update('CONTENT_ENGINE_LOCAL_VOICE_NAME', event.target.value)} placeholder="en_US-lessac-medium" /></label>
-          <p className="provider-estimate">The service must accept POST <code>/synthesize</code> and return WAV audio. No voice cloning or model training is performed by Content Engine.</p>
         </article>
       </div>
       {error && <div className="provider-setup-message error">{error}</div>}

@@ -42,8 +42,7 @@ if (childMode) {
         CONTENT_ENGINE_DATA_DIR: dataDir,
         CONTENT_ENGINE_API_PORT: String(port),
         CONTENT_ENGINE_PYTHON: path.join(root, '.runtime', 'python', 'python.exe'),
-        CONTENT_MACHINE_LLM_API_KEY: '', CONTENT_MACHINE_IMAGE_API_KEY: '',
-        CONTENT_ENGINE_VIDEO_API_KEY: '', CONTENT_ENGINE_AUDIO_API_KEY: '', RUNWAYML_API_SECRET: '',
+        CONTENT_MACHINE_LLM_BASE_URL: '', CONTENT_ENGINE_LOCAL_VOICE_BASE_URL: ''
       },
       stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
     });

@@ -32,7 +32,7 @@ try {
       assert.equal(state.runningBackend, 'cuda');
     }
     const child = spawn(path.join(root, '.runtime/python/python.exe'), ['content_engine_runner.py', job, phase], {
-      cwd: root, stdio: 'inherit', env: { ...process.env, CONTENT_MACHINE_LLM_API_KEY: '' },
+      cwd: root, stdio: 'inherit', env: { ...process.env, CONTENT_MACHINE_LLM_BASE_URL: '' },
     });
     const code = await new Promise((resolve, reject) => { child.once('close', resolve); child.once('error', reject); });
     if (code) throw new Error(runtime.state().logTail || `${phase} failed`);

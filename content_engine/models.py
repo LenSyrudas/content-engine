@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 import os
 import re
+import sys
 from typing import Any
 
 
@@ -30,9 +31,9 @@ class ProductionSpec:
     audience: str = "A broad digital audience"
     quality: str = "cinema"
     use_ai_images: bool = False
-    image_provider: str = "openai"
+    image_provider: str = "comfy"
     video_mode: str = "local"
-    video_provider: str = "runway"
+    video_provider: str = "comfy"
     video_model: str = "auto"
     continuity_bible: str = ""
     provider_fallback: bool = False
@@ -90,9 +91,9 @@ class ProductionSpec:
             audience=str(data.get("audience", "A broad digital audience")).strip() or "A broad digital audience",
             quality=str(data.get("quality", "cinema")),
             use_ai_images=bool(data.get("useAiImages", data.get("use_ai_images", False))),
-            image_provider=str(data.get("imageProvider", data.get("image_provider", "openai"))),
+            image_provider=str(data.get("imageProvider", data.get("image_provider", "comfy"))),
             video_mode=str(data.get("videoMode", data.get("video_mode", "local"))),
-            video_provider=str(data.get("videoProvider", data.get("video_provider", "runway"))),
+            video_provider=str(data.get("videoProvider", data.get("video_provider", "comfy"))),
             video_model=str(data.get("videoModel", data.get("video_model", "auto"))),
             continuity_bible=str(data.get("continuityBible", data.get("continuity_bible", ""))).strip(),
             provider_fallback=bool(data.get("providerFallback", data.get("provider_fallback", False))),
@@ -109,6 +110,14 @@ class ProductionSpec:
             asset_files=data.get("assetFiles", data.get("asset_files", {})) if isinstance(data.get("assetFiles", data.get("asset_files", {})), dict) else {},
             asset_provenance=data.get("assetProvenance", data.get("asset_provenance", [])) if isinstance(data.get("assetProvenance", data.get("asset_provenance", [])), list) else [],
         )
+        # Local-only ComfyUI generation: legacy cloud values from older saved
+        # productions open as ComfyUI with a warning instead of failing to load.
+        if spec.image_provider in {"openai", ""}:
+            print(f"Legacy image provider {spec.image_provider!r} is unavailable; using ComfyUI. Keyframes run on the local ComfyUI service only.", file=sys.stderr, flush=True)
+            spec.image_provider = "comfy"
+        if spec.video_provider in {"runway", ""}:
+            print(f"Legacy video provider {spec.video_provider!r} is unavailable; using ComfyUI. Video runs on the local ComfyUI service only.", file=sys.stderr, flush=True)
+            spec.video_provider = "comfy"
         spec.validate()
         return spec
 
@@ -135,12 +144,12 @@ class ProductionSpec:
             raise ValueError("Quality must be draft or cinema.")
         if len(self.audience) > 240:
             raise ValueError("Audience must be 240 characters or fewer.")
-        if self.image_provider not in {"openai", "comfy"}:
-            raise ValueError("Choose OpenAI-compatible or ComfyUI image generation.")
+        if self.image_provider != "comfy":
+            raise ValueError("Keyframes are generated locally with ComfyUI.")
         if self.video_mode not in {"local", "ai-video"}:
             raise ValueError("Choose local motion or AI video generation.")
-        if self.video_provider not in {"runway", "comfy"}:
-            raise ValueError("Choose Runway or ComfyUI video generation.")
+        if self.video_provider != "comfy":
+            raise ValueError("Video is generated locally with ComfyUI.")
         if self.video_model not in {"auto", "ltx2b", "ltx13b", "wan22", "ltx23", "ltx25"}:
             raise ValueError("Choose automatic, LTX Video 2B, LTX Video 13B, Wan 2.2 TI2V-5B, LTX-2.3 22B, or LTX-2.5 22B.")
         if len(self.continuity_bible) > 4000:

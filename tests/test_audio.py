@@ -17,7 +17,7 @@ from content_engine.pipeline import ContentEngine
 PROJECT = Path(__file__).resolve().parent.parent
 
 
-def synthetic_speech(_self, text, voice, target, instructions=""):
+def synthetic_speech(_self, text, voice, target, rate=1.0, variation=0.35):
     rate = 44100
     samples = (np.sin(np.arange(rate // 2) * 2 * math.pi * 330 / rate) * 8000).astype("<i2")
     stereo = np.repeat(samples[:, None], 2, axis=1)
@@ -32,7 +32,7 @@ def synthetic_speech(_self, text, voice, target, instructions=""):
 class AudioProductionTests(unittest.TestCase):
     def test_narration_mix_and_caption_alignment(self):
         spec = ProductionSpec.from_dict({"prompt": "A radio broadcasts across a sleeping city", "duration": 8, "quality": "draft", "aspectRatio": "16:9"})
-        with tempfile.TemporaryDirectory(dir=PROJECT / "diagnostics") as temporary, patch.dict(os.environ, {"CONTENT_MACHINE_LLM_API_KEY": "", "CONTENT_MACHINE_IMAGE_API_KEY": ""}), patch("content_engine.audio_provider.SpeechClient.synthesize", synthetic_speech):
+        with tempfile.TemporaryDirectory(dir=PROJECT / "diagnostics") as temporary, patch.dict(os.environ, {"CONTENT_MACHINE_LLM_BASE_URL": "", "CONTENT_ENGINE_LOCAL_VOICE_BASE_URL": ""}), patch("content_engine.local_voice.LocalVoiceClient.synthesize", synthetic_speech):
             root = Path(temporary)
             engine = ContentEngine(PROJECT)
             planned = engine.plan(root, spec)
@@ -57,7 +57,7 @@ class AudioProductionTests(unittest.TestCase):
         from content_engine.models import Shot
 
         spec = ProductionSpec.from_dict({"prompt": "A long-form radio journey through a sleeping city", "duration": 130, "quality": "draft", "aspectRatio": "16:9"})
-        with tempfile.TemporaryDirectory(dir=PROJECT / "diagnostics") as temporary, patch.dict(os.environ, {"CONTENT_MACHINE_LLM_API_KEY": "", "CONTENT_MACHINE_IMAGE_API_KEY": ""}):
+        with tempfile.TemporaryDirectory(dir=PROJECT / "diagnostics") as temporary, patch.dict(os.environ, {"CONTENT_MACHINE_LLM_BASE_URL": "", "CONTENT_ENGINE_LOCAL_VOICE_BASE_URL": ""}):
             root = Path(temporary)
             package = ContentEngine(PROJECT).plan(root, spec)["package"]
             shots = [Shot(**shot) for shot in package["shots"]]
@@ -92,11 +92,11 @@ class AudioProductionTests(unittest.TestCase):
         shot = Shot(number=1, duration=2, headline="Recovery", supporting_text="Scene", voiceover="Every completed line is preserved.", visual_prompt="A quiet studio", camera="Locked off", motion="Still", transition="Cut")
         calls = []
 
-        def counted_speech(self, text, voice, target, instructions=""):
+        def counted_speech(self, text, voice, target, rate=1.0, variation=0.35):
             calls.append(text)
-            return synthetic_speech(self, text, voice, target, instructions)
+            return synthetic_speech(self, text, voice, target, rate, variation)
 
-        with tempfile.TemporaryDirectory(dir=PROJECT / "diagnostics") as temporary, patch("content_engine.audio_provider.SpeechClient.synthesize", counted_speech):
+        with tempfile.TemporaryDirectory(dir=PROJECT / "diagnostics") as temporary, patch("content_engine.local_voice.LocalVoiceClient.synthesize", counted_speech):
             root = Path(temporary)
             score = root / "score.wav"
             synthetic_speech(None, "score", "none", score)

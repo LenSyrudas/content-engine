@@ -22,8 +22,8 @@ function startServer() {
       CONTENT_ENGINE_DATA_DIR: dataDir,
       CONTENT_ENGINE_API_PORT: String(port),
       CONTENT_ENGINE_MAX_CONCURRENCY: '1',
-      CONTENT_MACHINE_LLM_API_KEY: '',
-      CONTENT_MACHINE_IMAGE_API_KEY: '',
+      CONTENT_MACHINE_LLM_BASE_URL: '',
+      CONTENT_ENGINE_LOCAL_VOICE_BASE_URL: '',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });

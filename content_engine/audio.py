@@ -8,8 +8,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from .audio_provider import SpeechClient
-from .local_voice import LocalVoiceClient
+from .local_voice import KOKORO_MODEL, LocalVoiceClient
 from .models import ProductionSpec, Shot
 
 
@@ -24,7 +23,6 @@ class AudioMixer:
 
     def __init__(self, ffmpeg: str) -> None:
         self.ffmpeg = ffmpeg
-        self.speech = SpeechClient()
         self.local_speech = LocalVoiceClient()
 
     def mix(self, job_root: Path, spec: ProductionSpec, shots: list[Shot], settings: dict[str, Any], score: Path) -> tuple[Path, dict[str, Any]]:
@@ -53,7 +51,7 @@ class AudioMixer:
                 pitch = float(settings["localVoicePitch"]) if local else 1.0
                 key_material = {
                     "schema": "content-engine/narration-segment-v1", "text": shot.voiceover,
-                    "provider": "local" if local else self.speech.model, "voice": narration_voice,
+                    "provider": "local" if local else KOKORO_MODEL, "voice": narration_voice,
                     "rate": float(settings["localVoiceRate"]) if local else 1.0,
                     "variation": float(settings["localVoiceVariation"]) if local else 0.0,
                     "pitch": pitch, "duration": shot.duration, "sampleRate": 48000,
@@ -86,7 +84,7 @@ class AudioMixer:
             if segments:
                 narration = narration_dir / "narration-track.wav"
                 self._place_narration(segments, shots, narration, spec.duration)
-                provider = f"Local neural voice · {narration_voice}" if local else self.speech.model
+                provider = f"Local neural voice · {narration_voice}" if local else KOKORO_MODEL
         elif settings["narrationMode"] == "upload":
             narration = self._input(job_root, settings.get("voiceoverAsset"), "voiceover")
 
@@ -176,7 +174,8 @@ class AudioMixer:
                     rate=float(settings["localVoiceRate"]), variation=float(settings["localVoiceVariation"]),
                 )
             else:
-                self.speech.synthesize(text, narration_voice, raw)
+                # The named studio voices ride the local Kokoro presets at a fixed pace.
+                self.local_speech.synthesize(text, narration_voice, raw, rate=1.0, variation=0.0)
 
         spoken_text = shot.voiceover
         trimmed = False

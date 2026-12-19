@@ -7,12 +7,16 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from .config import loopback_endpoint
+
+KOKORO_MODEL = "kokoro-82m"
+
 
 class LocalVoiceClient:
-    """Offline neural narration through a user-controlled Piper-compatible service."""
+    """Offline neural narration through the managed loopback Kokoro (or compatible) service."""
 
     def __init__(self) -> None:
-        self.base_url = os.environ.get("CONTENT_ENGINE_LOCAL_VOICE_BASE_URL", "").rstrip("/")
+        self.base_url = loopback_endpoint(os.environ.get("CONTENT_ENGINE_LOCAL_VOICE_BASE_URL", ""))
         self.voice = os.environ.get("CONTENT_ENGINE_LOCAL_VOICE_NAME", "en_US-lessac-medium")
         self.timeout = int(os.environ.get("CONTENT_ENGINE_LOCAL_VOICE_TIMEOUT", "180"))
         self.variation_supported: bool | None = None
@@ -27,7 +31,7 @@ class LocalVoiceClient:
 
     def synthesize(self, text: str, voice: str, target: Path, rate: float = 1.0, variation: float = 0.35) -> Path:
         if not self.enabled:
-            raise RuntimeError("Configure the local voice service in AI provider setup before choosing local narration.")
+            raise RuntimeError("Install local narration (Kokoro) in AI provider setup before choosing generated narration.")
         if not text.strip():
             raise ValueError("Narration text cannot be empty.")
         selected_voice = voice.strip() or self.voice

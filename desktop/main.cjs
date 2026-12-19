@@ -159,24 +159,22 @@ async function runSmokeTest() {
       hasInstaller: document.body.textContent.includes('Install DirectML + model') || document.body.textContent.includes('Verify DirectML installation'),
       hasInstallerProgress: Boolean(document.querySelector('.local-installer progress')),
       hasVideoInstaller: document.body.textContent.includes('Install LTX AI video'),
-      hasOllamaInstaller: Boolean(document.querySelector('[data-managed-service="ollama"] progress')) && document.body.textContent.includes('Local AI writing · zero subscription'),
-      hasKokoroInstaller: Boolean(document.querySelector('[data-managed-service="kokoro"] progress')) && document.body.textContent.includes('Local AI narration · zero subscription'),
+      hasOllamaInstaller: Boolean(document.querySelector('[data-managed-service="ollama"] progress')) && document.body.textContent.includes('Install local writing (Ollama)'),
+      hasKokoroInstaller: Boolean(document.querySelector('[data-managed-service="kokoro"] progress')) && document.body.textContent.includes('Install local narration (Kokoro)'),
       aiImagesEnabled: Boolean(document.querySelector('.ai-frame-toggle input')?.checked),
-      imageProvider: document.querySelector('.image-provider-select')?.value || null,
       selectedVideoModel: [...document.querySelectorAll('select')].find(select => [...select.options].some(option => option.value === 'wan22'))?.value,
       selectedWriter: [...document.querySelectorAll('select')].find(select => [...select.options].some(option => option.value === 'qwen3.8:27b'))?.value,
       autoRetake: [...document.querySelectorAll('label')].find(label => label.textContent.includes('Automatic quality check'))?.querySelector('input')?.checked,
       visionModel: providers?.engine?.visionModel,
-      videoMode: [...document.querySelectorAll('select')].find((select) => [...select.options].some((option) => option.value === 'ai-video'))?.value || null,
-      videoProvider: [...document.querySelectorAll('select')].find((select) => [...select.options].some((option) => option.value === 'comfy') && [...select.options].some((option) => option.value === 'runway'))?.value || null
+      videoMode: [...document.querySelectorAll('select')].find((select) => [...select.options].some((option) => option.value === 'ai-video'))?.value || null
     };
   })()`);
   if (result.localCompute.defaultBackend !== 'directml' || !result.localCompute.hasSelector || !result.localCompute.hasInstaller || !result.localCompute.hasInstallerProgress || !result.localCompute.hasVideoInstaller || !result.localCompute.hasOllamaInstaller || !result.localCompute.hasKokoroInstaller) throw new Error(`Local compute or installer validation failed: ${JSON.stringify(result.localCompute)}`);
-  if (process.env.CONTENT_ENGINE_DESKTOP_COMFY_SMOKE === '1' && (!result.localCompute.aiImagesEnabled || result.localCompute.imageProvider !== 'comfy')) throw new Error(`ComfyUI is not the default desktop image generator: ${JSON.stringify(result.localCompute)}`);
+  if (process.env.CONTENT_ENGINE_DESKTOP_COMFY_SMOKE === '1' && !result.localCompute.aiImagesEnabled) throw new Error(`ComfyUI keyframes are not the default desktop image generator: ${JSON.stringify(result.localCompute)}`);
   if (process.env.CONTENT_ENGINE_DESKTOP_QWEN_WAN_SMOKE === '1') {
-    const { selectedWriter, selectedVideoModel, autoRetake, visionModel, videoMode, videoProvider } = result.localCompute;
+    const { selectedWriter, selectedVideoModel, autoRetake, visionModel, videoMode } = result.localCompute;
     if (selectedWriter !== 'qwen3.8:27b' || visionModel !== selectedWriter || selectedVideoModel !== 'wan22' ||
-        videoMode !== 'ai-video' || videoProvider !== 'comfy' || !autoRetake) {
+        videoMode !== 'ai-video' || !autoRetake) {
       throw new Error(`Unexpected Qwen/Wan defaults: ${JSON.stringify(result.localCompute)}`);
     }
   }
@@ -199,14 +197,13 @@ async function runSmokeTest() {
       for (let attempt = 0; attempt < 100; attempt += 1) {
         const aiImagesEnabled = Boolean(document.querySelector('.ai-frame-toggle input')?.checked);
         const videoMode = [...document.querySelectorAll('select')].find((select) => [...select.options].some((option) => option.value === 'ai-video'))?.value || null;
-        const videoProvider = [...document.querySelectorAll('select')].find((select) => [...select.options].some((option) => option.value === 'comfy') && [...select.options].some((option) => option.value === 'runway'))?.value || null;
-        selection = { ...${JSON.stringify(result.localCompute)}, aiImagesEnabled, videoMode, videoProvider };
-        if (!aiImagesEnabled && videoMode === 'ai-video' && videoProvider === 'comfy') break;
+        selection = { ...${JSON.stringify(result.localCompute)}, aiImagesEnabled, videoMode };
+        if (!aiImagesEnabled && videoMode === 'ai-video') break;
         await new Promise((resolve) => setTimeout(resolve, 100));
       }
       return selection;
     })()`);
-    if (result.localCompute.aiImagesEnabled || result.localCompute.videoMode !== 'ai-video' || result.localCompute.videoProvider !== 'comfy') throw new Error(`LTX did not become the default desktop video generator after installation: ${JSON.stringify(result.localCompute)}`);
+    if (result.localCompute.aiImagesEnabled || result.localCompute.videoMode !== 'ai-video') throw new Error(`LTX did not become the default desktop video generator after installation: ${JSON.stringify(result.localCompute)}`);
   }
   if (process.env.CONTENT_ENGINE_DESKTOP_AUTONOMOUS_SMOKE === '1') {
     result.autonomousControls = await mainWindow.webContents.executeJavaScript(`(async () => {
@@ -262,7 +259,7 @@ async function runSmokeTest() {
           style: 'cinematic', quality: 'draft',
           useAiImages: ${process.env.CONTENT_ENGINE_DESKTOP_COMFY_SMOKE === '1'},
           imageProvider: 'comfy', videoMode: '${process.env.CONTENT_ENGINE_DESKTOP_VIDEO_SMOKE === '1' ? 'ai-video' : 'local'}',
-          videoProvider: '${process.env.CONTENT_ENGINE_DESKTOP_VIDEO_SMOKE === '1' ? 'comfy' : 'runway'}',
+          videoProvider: 'comfy',
           providerFallback: false, reviewMode: false, referenceStrength: 0.85, subjectAnchorStrength: 0.20, subjectAnchorAsset: '', seamBlending: false
         })
       });
