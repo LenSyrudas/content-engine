@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { LTX_MODELS, VIDEO_MODELS, createLocalVideoInstaller, verificationMode } from '../server/local-video-installer.mjs';
+import {
+  LTX_MODELS, VIDEO_MODELS, createLocalVideoInstaller, gatedModelError, gatedRepositoryFor, verificationMode,
+} from '../server/local-video-installer.mjs';
 
 // Exact byte sizes fetched from the live Lightricks/LTX-2.5 HuggingFace tree
 // (https://huggingface.co/api/models/Lightricks/LTX-2.5/tree/main?recursive=true). Lightricks
@@ -60,4 +62,19 @@ test('the installer state exposes ltx25 with its exact download size', () => {
   assert.equal(entry.checkpoint, null);
   assert.equal(entry.downloadBytes, 38694140060, 'downloadBytes must be the exact sum of verified HF tree sizes');
   assert.equal(entry.recommendedFreeBytes, 38694140060 * 2);
+});
+
+test('every ltx25 download URL is recognized as the gated Lightricks/LTX-2.5 repository for HF-token auth', () => {
+  assert.ok(LTX_MODELS.ltx25.downloads.length > 0);
+  for (const item of LTX_MODELS.ltx25.downloads) {
+    assert.equal(gatedRepositoryFor(item.url), 'Lightricks/LTX-2.5', `${item.name} must map to the gated repository`);
+  }
+  // The actionable refusal error must keep naming: the click-through page, the token page,
+  // the exact environment variables, and the manual CONTENT_ENGINE_INSTALLER_CACHE fallback.
+  const message = gatedModelError('ltx-2.5-audio-vae-bf16.safetensors', 'Lightricks/LTX-2.5');
+  assert.match(message, /https:\/\/huggingface\.co\/Lightricks\/LTX-2\.5/);
+  assert.match(message, /Agree and Access/);
+  assert.match(message, /https:\/\/huggingface\.co\/settings\/tokens/);
+  assert.match(message, /HF_TOKEN/);
+  assert.match(message, /CONTENT_ENGINE_INSTALLER_CACHE/);
 });

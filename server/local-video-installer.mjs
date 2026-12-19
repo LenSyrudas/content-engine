@@ -13,12 +13,77 @@ const TEXT_ENCODER = {
   sha256: '6E480B09FAE049A72D2A8C5FBCCB8D3E92FEBEB233BBE9DFE7256958A9167635',
   url: 'https://huggingface.co/Comfy-Org/Mochi-Preview/resolve/main/split_files/text_encoders/t5xxl_fp16.safetensors',
 };
-// Entries with a published SHA-256 are verified by hash and size. LTX-2.5 has no published
-// hashes, so those downloads (sha256: null) fall back to exact-size verification and are
-// labeled 'size-only' in installer state and logs instead of silently claiming checksum proof.
+// Entries with a published SHA-256 are verified by hash and size. LTX-2.3 and LTX-2.5 have no
+// published checksum manifest, so those downloads (sha256: null) fall back to exact-size
+// verification and are labeled 'size-only' in installer state and logs instead of silently
+// claiming checksum proof. A hypothetical entry with neither bytes nor sha256 is labeled
+// 'unverified' and skips both checks — that degrade path exists for honesty and no pinned
+// registry entry uses it today (every file below has an exact byte size from the HuggingFace
+// tree APIs).
 export function verificationMode(item) {
-  return item.sha256 ? 'sha256' : 'size-only';
+  return item.sha256 ? 'sha256' : item.bytes == null ? 'unverified' : 'size-only';
 }
+
+// HuggingFace repositories proven to reject anonymous downloads (live probes returned
+// HTTP 401 with X-Error-Code: GatedRepo). Files from these repositories need an access token
+// from a HuggingFace account that clicked "Agree and Access" on the repository page once.
+// The token is read from HF_TOKEN first, then HUGGING_FACE_HUB_TOKEN, and is only ever
+// attached to requests for huggingface.co itself — never other hosts, never installer state,
+// never the operation log. server/operations.mjs additionally strips token-named keys and
+// Bearer/token=value strings from everything it logs (verified by tests/ltx23_registry.test.mjs).
+const GATED_HF_REPOSITORIES = new Set([
+  'Lightricks/LTX-2.5',
+  'google/gemma-3-12b-it-qat-q4_0-unquantized',
+]);
+const HF_HOST = 'huggingface.co';
+
+export function huggingFaceToken() {
+  return process.env.HF_TOKEN || process.env.HUGGING_FACE_HUB_TOKEN || '';
+}
+
+export function huggingFaceRepository(url) {
+  const match = String(url).match(/^https:\/\/huggingface\.co\/([^/]+\/[^/]+)\//i);
+  return match ? match[1] : null;
+}
+
+export function gatedRepositoryFor(url) {
+  const repository = huggingFaceRepository(url);
+  return repository && GATED_HF_REPOSITORIES.has(repository) ? repository : null;
+}
+
+export function gatedModelError(name, repository) {
+  return `${name} lives in the gated HuggingFace repository ${repository}, which cannot be downloaded anonymously. ` +
+    `Open https://huggingface.co/${repository} while logged in and click "Agree and Access" (one-time license acceptance), ` +
+    `then create an access token at https://huggingface.co/settings/tokens (read access is enough), ` +
+    `set HF_TOKEN=hf_… in the environment (HUGGING_FACE_HUB_TOKEN also works), and run installation again. ` +
+    `Manual fallback: download ${name} yourself and place it in the folder named by CONTENT_ENGINE_INSTALLER_CACHE; ` +
+    `verified and partially downloaded files are kept and resume once access is granted.`;
+}
+
+// Shared bring-your-own-workflow guidance for registry entries with workflow: null. Both LTX-2.x
+// entries route through this one function (installer, logs, and tests) so the wording cannot
+// drift. Only real, shipped artifact names are cited — no node class names are invented.
+export function workflowGuidance(videoModel) {
+  return videoModel === 'ltx23'
+    ? 'load an LTX-2.3 graph from the auto-installed ComfyUI-LTXVideo pack (custom_nodes/ComfyUI-LTXVideo/example_workflows/2.3, for example LTX-2.3_T2V_I2V_Single_Stage_Distilled_Full.json), export it from ComfyUI in API format — ordinary UI workflow JSON is not the API format — and save it as the video workflow'
+    : 'load the video_ltx2_5_i2v ComfyUI template (ComfyUI-LTXVideo node pack), export it in API format — ordinary UI workflow JSON is not the API format — and save it as the video workflow';
+}
+
+// The LTX-2.x custom node pack (public GitHub — installable without credentials). It is a
+// DIFFERENT pack from the bundled comfy_extensions/content_engine_ltx decoder extension, which
+// stays installed alongside it. Pinned to the exact master commit reported by
+// https://api.github.com/repos/Lightricks/ComfyUI-LTXVideo/commits/master so installs are
+// reproducible; the marker file inside the installed folder records the commit so re-installs
+// and verify runs skip work unless the pinned commit changes. git is not assumed to exist:
+// the pinned GitHub tarball is downloaded and unpacked with the managed venv's python.
+export const LTX_VIDEO_NODE_PACK = {
+  repository: 'https://github.com/Lightricks/ComfyUI-LTXVideo',
+  commit: 'ced6bad92b82f90028e1e1fd5a37527302550fc5',
+  archive: 'https://github.com/Lightricks/ComfyUI-LTXVideo/archive/ced6bad92b82f90028e1e1fd5a37527302550fc5.tar.gz',
+  folder: 'ComfyUI-LTXVideo',
+  marker: '.content-engine-pinned-commit',
+};
+
 export const LTX_MODELS = {
   ltx2b: {
     label: 'LTX Video 2B 0.9.5', checkpoint: 'ltx-video-2b-v0.9.5.safetensors',
@@ -38,13 +103,65 @@ export const LTX_MODELS = {
       url: 'https://huggingface.co/Lightricks/LTX-Video/resolve/main/ltxv-13b-0.9.8-distilled-fp8.safetensors',
     }, TEXT_ENCODER],
   },
+  // LTX-2.3 is the anonymous-access sibling of LTX-2.5: the Lightricks/LTX-2.3 repository needs
+  // no click-through at all. It publishes only full-size checkpoints — the model card lists no
+  // Comfy INT8/ConvRot lower-VRAM build for 2.3 (unlike 2.5), so the honest smallest sensible set
+  // is ONE distilled checkpoint (the ComfyUI-LTXVideo README's own "Required Models" placement:
+  // models/checkpoints) plus the Gemma-3 12B text-encoder snapshot its LTX-2.3 workflows load.
+  // That Gemma repository (google/…) is gated (live probes returned 401 X-Error-Code: GatedRepo),
+  // so its files need an HF_TOKEN from an account that accepted its license, exactly like LTX-2.5.
+  // Byte sizes are the exact values from the HuggingFace tree APIs
+  // (https://huggingface.co/api/models/Lightricks/LTX-2.3/tree/main?recursive=true and
+  // https://huggingface.co/api/models/google/gemma-3-12b-it-qat-q4_0-unquantized/tree/main?recursive=true).
+  // Those APIs publish no reference SHA-256 manifest for these files (the gated Gemma tree even
+  // masks its LFS oids), so sha256 stays null and verification is size-only. No bundled workflow:
+  // the ComfyUI-LTXVideo node pack's real example_workflows/2.3 graphs are the verifiable starting
+  // point — load one in ComfyUI, export it in API format, and save it as the video workflow.
+  // Optional (two-stage pipelines only, NOT downloaded here): the spatial upscalers
+  // ltx-2.3-spatial-upscaler-x2-1.1.safetensors (995743560 bytes) and
+  // ltx-2.3-spatial-upscaler-x1.5-1.0.safetensors (1090125794 bytes) plus the temporal upscaler
+  // ltx-2.3-temporal-upscaler-x2-1.0.safetensors (261944000 bytes) go in models/latent_upscale_models,
+  // and the distilled LoRA ltx-2.3-22b-distilled-lora-384-1.1.safetensors (7605507256 bytes) goes
+  // in models/loras — all from Lightricks/LTX-2.3, anonymous, if you want those pipelines.
+  ltx23: {
+    label: 'LTX-2.3 22B distilled (bring-your-own-workflow)', checkpoint: 'ltx-2.3-22b-distilled-1.1.safetensors',
+    workflow: null, license: null,
+    downloads: [{
+      name: 'ltx-2.3-22b-distilled-1.1.safetensors', folder: 'checkpoints', bytes: 46149345334,
+      sha256: 'B33B7FE4BBFE084F484BE4AAF90B0F1D95DCA20D403AC4C0E037EB8C4F0AF7CC',
+      url: 'https://huggingface.co/Lightricks/LTX-2.3/resolve/main/ltx-2.3-22b-distilled-1.1.safetensors',
+    }, ...[
+      // google/gemma-3-12b-it-qat-q4_0-unquantized, complete snapshot ("download all files").
+      ['added_tokens.json', 35],
+      ['chat_template.json', 1615],
+      ['config.json', 1611],
+      ['generation_config.json', 173],
+      ['model-00001-of-00005.safetensors', 4979902192],
+      ['model-00002-of-00005.safetensors', 4931296592],
+      ['model-00003-of-00005.safetensors', 4931296656],
+      ['model-00004-of-00005.safetensors', 4931296656],
+      ['model-00005-of-00005.safetensors', 4601000928],
+      ['model.safetensors.index.json', 108605],
+      ['preprocessor_config.json', 570],
+      ['processor_config.json', 70],
+      ['special_tokens_map.json', 662],
+      ['tokenizer.json', 33384570],
+      ['tokenizer.model', 4689074],
+      ['tokenizer_config.json', 1157001],
+    ].map(([name, bytes]) => ({
+      name, folder: 'text_encoders/gemma-3-12b-it-qat-q4_0-unquantized', bytes, sha256: null,
+      url: `https://huggingface.co/google/gemma-3-12b-it-qat-q4_0-unquantized/resolve/main/${name}`,
+    }))],
+  },
   // LTX-2.5 is a 22B joint audio-video DiT with a Gemma-4 12B text encoder — far larger than
   // LTX 2B/13B. Lightricks documents a 32 GB VRAM minimum; these "ConvRot INT8 / conv VAE"
   // lower-VRAM files are the vendor's own reduced-footprint set, still experimental on the
   // 16 GB cards this app targets. Byte sizes are the exact values from the Lightricks/LTX-2.5
   // HuggingFace tree; the vendor publishes no SHA-256 hashes and the repo is gated behind a
-  // HuggingFace "Agree and Access" click-through, so the managed downloader may need a manual
-  // browser/huggingface-cli download into CONTENT_ENGINE_INSTALLER_CACHE first. No bundled
+  // HuggingFace "Agree and Access" click-through, so the managed downloader authenticates with
+  // HF_TOKEN/HUGGING_FACE_HUB_TOKEN (gatedModelError explains the one-time acceptance and the
+  // token setup) or expects a manual browser/huggingface-cli download into
+  // CONTENT_ENGINE_INSTALLER_CACHE first. No bundled
   // workflow ships (node class names are unverifiable without the ComfyUI-LTXVideo pack):
   // load the official video_ltx2_5_i2v ComfyUI template and save its Export (API) output as
   // the video workflow. Requires the ComfyUI-LTXVideo custom node pack.
@@ -110,7 +227,7 @@ export function createLocalVideoInstaller({ dataRoot, engineRoot, beforeInstall,
     status: 'idle', percent: 0, stage: 'Not installed',
     message: 'Select a local video model to install or verify.',
     targetRoot: null, videoModel: 'ltx2b', model: LTX_MODEL_LABEL, receivedBytes: 0,
-    totalBytes: LTX_MODELS.ltx2b.downloads.reduce((sum, item) => sum + item.bytes, 0), files: [],
+    totalBytes: LTX_MODELS.ltx2b.downloads.reduce((sum, item) => sum + (item.bytes || 0), 0), files: [],
   };
   let controller = null;
   let cancelled = false;
@@ -124,7 +241,7 @@ export function createLocalVideoInstaller({ dataRoot, engineRoot, beforeInstall,
   function state() {
     const targetRoot = job.targetRoot || installationRoot();
     const models = Object.fromEntries(Object.entries(VIDEO_MODELS).map(([id, profile]) => {
-      const totalBytes = profile.downloads.reduce((sum, item) => sum + item.bytes, 0);
+      const totalBytes = profile.downloads.reduce((sum, item) => sum + (item.bytes || 0), 0);
       return [id, {
         label: profile.label, checkpoint: profile.checkpoint,
         installed: (id !== 'wan22' || existsSync(path.join(targetRoot, 'wan-cuda', 'torch', 'lib', 'torch_cuda.dll'))) &&
@@ -159,8 +276,8 @@ export function createLocalVideoInstaller({ dataRoot, engineRoot, beforeInstall,
   async function verified(target, item) {
     try {
       const info = await stat(target);
-      if (info.size !== item.bytes) return false;
-      return verificationMode(item) === 'size-only' || await sha256(target) === item.sha256;
+      if (item.bytes != null && info.size !== item.bytes) return false;
+      return verificationMode(item) !== 'sha256' || await sha256(target) === item.sha256;
     } catch (error) {
       if (cancelled) throw error;
       return false;
@@ -194,21 +311,48 @@ export function createLocalVideoInstaller({ dataRoot, engineRoot, beforeInstall,
   async function download(item, cacheRoot, completedBytes) {
     await mkdir(cacheRoot, { recursive: true });
     const target = path.join(cacheRoot, item.name);
+    const span = item.bytes || 0;
     if (await verified(target, item)) {
-      update('working', 8 + (completedBytes + item.bytes) / job.totalBytes * 76, 'Model verification', `${item.name} is already downloaded and verified.`, fileStatus(item.name, { status: 'verified', receivedBytes: item.bytes, totalBytes: item.bytes, sha256: item.sha256, verification: verificationMode(item) }));
+      update('working', 8 + (completedBytes + span) / job.totalBytes * 76, 'Model verification', `${item.name} is already downloaded and verified.`, fileStatus(item.name, { status: 'verified', receivedBytes: item.bytes, totalBytes: item.bytes, sha256: item.sha256, verification: verificationMode(item) }));
       return target;
     }
 
     const partial = `${target}.part`;
     let received = 0;
     try { received = (await stat(partial)).size; } catch { /* A new download starts at zero. */ }
-    if (received === item.bytes && await verified(partial, item)) {
+    if (item.bytes != null && received === item.bytes && await verified(partial, item)) {
       await rename(partial, target);
       return target;
     }
-    if (received >= item.bytes) {
+    if (item.bytes != null && received >= item.bytes) {
       await rm(partial, { force: true });
       received = 0;
+    }
+    // Gated HuggingFace repositories reject anonymous access outright (401 GatedRepo). Fail
+    // with actionable guidance before any bytes move instead of leaving a huge partial file;
+    // a token from an account that clicked "Agree and Access" unlocks the same URL.
+    const repository = gatedRepositoryFor(item.url);
+    const token = huggingFaceToken();
+    const trustedHost = new URL(item.url).hostname.toLowerCase() === HF_HOST;
+    if (repository && !token) throw new Error(gatedModelError(item.name, repository));
+    // Credentials are only ever attached to huggingface.co itself, only for a known gated
+    // repository or a retry after the host reported 401/GatedRepo, and never logged: the token
+    // stays in this request header and out of job state, capture() and error messages.
+    const attachAuth = (base) => token && trustedHost ? { ...base, Authorization: `Bearer ${token}` } : base;
+    const request = (base) => fetch(item.url, { headers: base, signal: controller.signal, redirect: 'follow' });
+    async function gatedRequest(base) {
+      let attempt = await request(repository ? attachAuth(base) : base);
+      if (attempt.status !== 401 && attempt.headers.get('x-error-code') !== 'GatedRepo') return attempt;
+      attempt.body?.cancel();
+      const gate = repository || huggingFaceRepository(item.url) || 'this HuggingFace repository';
+      if (!token || !trustedHost) throw new Error(gatedModelError(item.name, gate));
+      capture(`${item.name} was gated (401 GatedRepo); retrying with the configured HF token.`);
+      attempt = await request(attachAuth(base));
+      if (attempt.status === 401 || attempt.headers.get('x-error-code') === 'GatedRepo') {
+        attempt.body?.cancel();
+        throw new Error(`${gatedModelError(item.name, gate)} The configured HF token was refused with 401: it must belong to the HuggingFace account that accepted ${gate}'s license.`);
+      }
+      return attempt;
     }
     const headers = { 'User-Agent': 'ContentEngine-LTXInstaller/1.0' };
     if (received) headers.Range = `bytes=${received}-`;
@@ -216,44 +360,50 @@ export function createLocalVideoInstaller({ dataRoot, engineRoot, beforeInstall,
       receivedBytes: completedBytes + received,
       ...fileStatus(item.name, { status: received ? 'resuming' : 'downloading', receivedBytes: received, totalBytes: item.bytes }),
     });
-    let response = await fetch(item.url, { headers, signal: controller.signal, redirect: 'follow' });
+    let response = await gatedRequest(headers);
     if (received && response.status === 200) {
       response.body?.cancel();
       received = 0;
-      response = await fetch(item.url, { headers: { 'User-Agent': headers['User-Agent'] }, signal: controller.signal, redirect: 'follow' });
+      response = await gatedRequest({ 'User-Agent': headers['User-Agent'] });
     }
     if (!response.ok || !response.body) throw new Error(`Download failed (${response.status}): ${item.url}`);
     if (received) {
       if (response.status !== 206) throw new Error(`The model host did not honor the resume request for ${item.name}.`);
       const range = response.headers.get('content-range');
       const match = range?.match(/^bytes (\d+)-(\d+)\/(\d+)$/i);
-      if (!match || Number(match[1]) !== received || Number(match[3]) !== item.bytes) throw new Error(`The model host returned an invalid resume range for ${item.name}.`);
-    } else {
+      if (!match || Number(match[1]) !== received || (item.bytes != null && Number(match[3]) !== item.bytes)) throw new Error(`The model host returned an invalid resume range for ${item.name}.`);
+    } else if (item.bytes != null) {
       const length = Number(response.headers.get('content-length'));
       if (length && length !== item.bytes) throw new Error(`The model host returned an unexpected size for ${item.name}.`);
     }
     const source = Readable.fromWeb(response.body);
     source.on('data', (chunk) => {
       received += chunk.length;
-      if (received > item.bytes) {
+      if (item.bytes != null && received > item.bytes) {
         source.destroy(new Error(`The download exceeded the expected size for ${item.name}.`));
         return;
       }
-      update('working', 8 + (completedBytes + received) / job.totalBytes * 76, 'AI video models', `Downloading ${item.name} · ${(received / 1024 ** 3).toFixed(2)} GB of ${(item.bytes / 1024 ** 3).toFixed(2)} GB`, {
+      update('working', 8 + (completedBytes + received) / job.totalBytes * 76, 'AI video models', `Downloading ${item.name} · ${(received / 1024 ** 3).toFixed(2)} GB${item.bytes != null ? ` of ${(item.bytes / 1024 ** 3).toFixed(2)} GB` : ''}`, {
         receivedBytes: completedBytes + received,
         ...fileStatus(item.name, { status: 'downloading', receivedBytes: received, totalBytes: item.bytes }),
       });
     });
     await pipeline(source, createWriteStream(partial, { flags: received ? 'a' : 'w' }));
     assertActive();
-    if (received !== item.bytes) throw new Error(`Incomplete download for ${item.name}: ${received} of ${item.bytes} bytes. Run installation again to resume.`);
+    if (item.bytes != null && received !== item.bytes) throw new Error(`Incomplete download for ${item.name}: ${received} of ${item.bytes} bytes. Run installation again to resume.`);
     const mode = verificationMode(item);
-    update('working', 8 + (completedBytes + item.bytes) / job.totalBytes * 76, mode === 'sha256' ? 'Checksum verification' : 'Size verification',
-      mode === 'sha256' ? `Verifying the complete SHA-256 checksum for ${item.name}…` : `Verifying the exact byte size of ${item.name}… (size-only verification: no published SHA-256 for this file)`, { receivedBytes: completedBytes + item.bytes });
+    update('working', 8 + (completedBytes + span) / job.totalBytes * 76,
+      mode === 'sha256' ? 'Checksum verification' : mode === 'size-only' ? 'Size verification' : 'Verification',
+      mode === 'sha256' ? `Verifying the complete SHA-256 checksum for ${item.name}…`
+        : mode === 'size-only' ? `Verifying the exact byte size of ${item.name}… (size-only verification: no SHA-256 is registered for this file)`
+          : `${item.name} has no registered size or checksum: accepting it unverified.`,
+      { receivedBytes: completedBytes + span });
     const actual = mode === 'sha256' ? await sha256(partial) : null;
     if (mode === 'sha256' && actual !== item.sha256) throw new Error(`Checksum mismatch for ${item.name}. Expected ${item.sha256}, received ${actual}. The unverified file was not installed.`);
     await rename(partial, target);
-    update('working', 8 + (completedBytes + item.bytes) / job.totalBytes * 76, 'Model verification', mode === 'sha256' ? `${item.name} passed checksum verification.` : `${item.name} passed size-only verification (no published SHA-256).`, fileStatus(item.name, { status: 'verified', receivedBytes: item.bytes, totalBytes: item.bytes, sha256: actual, verification: mode }));
+    update('working', 8 + (completedBytes + span) / job.totalBytes * 76, 'Model verification',
+      mode === 'sha256' ? `${item.name} passed checksum verification.` : mode === 'size-only' ? `${item.name} passed size-only verification (no registered SHA-256).` : `${item.name} is downloaded and unverified (no registered size or checksum).`,
+      fileStatus(item.name, { status: 'verified', receivedBytes: item.bytes, totalBytes: item.bytes, sha256: actual, verification: mode }));
     return target;
   }
 
@@ -265,7 +415,8 @@ export function createLocalVideoInstaller({ dataRoot, engineRoot, beforeInstall,
     await copyFile(source, temporary);
     if (!await verified(temporary, item)) {
       await rm(temporary, { force: true });
-      throw new Error(`The installed copy of ${item.name} failed ${verificationMode(item) === 'sha256' ? 'checksum' : 'size-only'} verification.`);
+      const mode = verificationMode(item);
+      throw new Error(`The installed copy of ${item.name} failed ${mode === 'sha256' ? 'checksum' : mode === 'size-only' ? 'size-only' : 'verification'} verification.`);
     }
     await rename(temporary, target);
   }
@@ -326,6 +477,58 @@ export function createLocalVideoInstaller({ dataRoot, engineRoot, beforeInstall,
     await run(['-c', 'import sys; sys.path.insert(0,sys.argv[1]); import torch,torchvision,torchaudio; print(torch.cuda.get_device_name(0))', cuda]);
   }
 
+  // Auto-installs the Lightricks ComfyUI-LTXVideo custom node pack (required by the LTX-2.x
+  // bring-your-own-workflow models) into the managed ComfyUI's custom_nodes folder. git is not
+  // assumed to exist anywhere in this codebase, so the pinned GitHub tarball is fetched and
+  // unpacked with the managed venv's python. The bundled content_engine_ltx extension is left
+  // untouched — this pack is additive. Re-installs and verify runs stop at the marker file
+  // (pinned commit) unless the pinned commit changes; a pre-existing folder without the marker
+  // is overlaid rather than deleted, so a manually cloned pack is never wiped.
+  async function prepareLtxVideoNodes(targetRoot, comfyRoot) {
+    const python = path.join(targetRoot, 'comfyui-directml-venv', 'Scripts', 'python.exe');
+    const packRoot = path.join(comfyRoot, 'custom_nodes', LTX_VIDEO_NODE_PACK.folder);
+    const marker = path.join(packRoot, LTX_VIDEO_NODE_PACK.marker);
+    const pinned = existsSync(path.join(packRoot, '__init__.py')) && existsSync(path.join(packRoot, 'requirements.txt')) &&
+      await readFile(marker, 'utf8').then((text) => text.trim() === LTX_VIDEO_NODE_PACK.commit).catch(() => false);
+    if (pinned) {
+      capture(`ComfyUI-LTXVideo is already installed at pinned commit ${LTX_VIDEO_NODE_PACK.commit}.`);
+      update('working', 94, 'ComfyUI-LTXVideo', 'The LTXVideo custom node pack is already installed at the pinned commit.', fileStatus(LTX_VIDEO_NODE_PACK.folder, { status: 'verified' }));
+      return;
+    }
+    function run(args, failure) {
+      return new Promise((resolve, reject) => {
+        const child = spawn(python, args, { windowsHide: true, signal: controller.signal });
+        child.stdout.on('data', capture);
+        child.stderr.on('data', capture);
+        child.on('error', reject);
+        child.on('close', code => code === 0 ? resolve() : reject(new Error(`${failure} ${log.slice(-900)}`)));
+      });
+    }
+    update('working', 93, 'ComfyUI-LTXVideo', `Downloading the LTXVideo custom node pack (${LTX_VIDEO_NODE_PACK.commit.slice(0, 12)})…`);
+    await mkdir(path.join(comfyRoot, 'custom_nodes'), { recursive: true });
+    const response = await fetch(LTX_VIDEO_NODE_PACK.archive, { headers: { 'User-Agent': 'ContentEngine-LTXInstaller/1.0' }, signal: controller.signal, redirect: 'follow' });
+    if (!response.ok || !response.body) throw new Error(`Could not download the ComfyUI-LTXVideo node pack (${response.status}): ${LTX_VIDEO_NODE_PACK.archive}`);
+    const staging = path.join(targetRoot, `.node-pack-${LTX_VIDEO_NODE_PACK.commit.slice(0, 12)}`);
+    await rm(staging, { recursive: true, force: true });
+    await mkdir(staging, { recursive: true });
+    await pipeline(Readable.fromWeb(response.body), createWriteStream(path.join(staging, 'pack.tar.gz')));
+    assertActive();
+    update('working', 95, 'ComfyUI-LTXVideo', 'Unpacking the LTXVideo custom node pack…');
+    await run(['-m', 'tarfile', '-e', path.join(staging, 'pack.tar.gz'), staging], 'Unpacking the ComfyUI-LTXVideo node pack failed.');
+    const extracted = path.join(staging, `ComfyUI-LTXVideo-${LTX_VIDEO_NODE_PACK.commit}`);
+    if (!existsSync(path.join(extracted, '__init__.py')) || !existsSync(path.join(extracted, 'requirements.txt'))) {
+      throw new Error('The ComfyUI-LTXVideo archive did not contain the expected node pack layout (missing __init__.py or requirements.txt).');
+    }
+    await cp(extracted, packRoot, { recursive: true, force: true });
+    await writeFile(marker, `${LTX_VIDEO_NODE_PACK.commit}\n`, 'utf8');
+    await rm(staging, { recursive: true, force: true });
+    update('working', 97, 'ComfyUI-LTXVideo', 'Installing the LTXVideo custom node pack requirements…');
+    await run(['-m', 'pip', 'install', '--disable-pip-version-check', '-r', path.join(packRoot, 'requirements.txt'), '--timeout', '90'],
+      'ComfyUI-LTXVideo dependency installation failed.');
+    capture(`Installed ComfyUI-LTXVideo (pinned commit ${LTX_VIDEO_NODE_PACK.commit}) into ${packRoot}; the bundled content_engine_ltx extension is unchanged.`);
+    update('working', 98, 'ComfyUI-LTXVideo', 'The LTXVideo custom node pack is installed.');
+  }
+
   async function perform(targetRoot, cacheRoot, videoModel) {
     const profile = VIDEO_MODELS[videoModel];
     const comfyRoot = path.join(targetRoot, 'ComfyUI-DirectML');
@@ -340,6 +543,19 @@ export function createLocalVideoInstaller({ dataRoot, engineRoot, beforeInstall,
         throw new Error(`Wan 2.2 needs an estimated ${Math.ceil(required / 1024 ** 3)} GB of free workspace for its model files, install cache, and CUDA runtime; ${Math.floor(free / 1024 ** 3)} GB is available. Free space on this drive, or set CONTENT_ENGINE_LOCAL_SERVICES_ROOT to a larger drive, and run installation again.`);
       }
     }
+    // Fail fast on gated repositories before any transfer: a missing HF token must not burn
+    // tens of GB of anonymous downloads and only then report the gate. Files already verified
+    // in the shared models folder or in the install cache still satisfy the entry, so the
+    // documented manual fallback keeps working (download() re-checks per file and also handles
+    // 401/GatedRepo responses, preserving resume/cancel semantics).
+    const token = huggingFaceToken();
+    for (const item of profile.downloads) {
+      const repository = gatedRepositoryFor(item.url);
+      if (!repository || token) continue;
+      if (await verified(path.join(sharedModels, item.folder, item.name), item)) continue;
+      if (await verified(path.join(cacheRoot, item.name), item)) continue;
+      throw new Error(gatedModelError(item.name, repository));
+    }
     if (beforeInstall) await beforeInstall();
     if (videoModel === 'wan22') await prepareWan(targetRoot);
     let completedBytes = 0;
@@ -349,7 +565,7 @@ export function createLocalVideoInstaller({ dataRoot, engineRoot, beforeInstall,
       const installed = path.join(sharedModels, item.folder, item.name);
       const downloaded = await verified(installed, item) ? installed : await download(item, cacheRoot, completedBytes);
       cached.push({ item, downloaded });
-      completedBytes += item.bytes;
+      completedBytes += item.bytes || 0;
     }
     update('working', 86, 'Model installation', `Installing verified ${profile.label} files…`, { receivedBytes: completedBytes });
     for (const { item, downloaded } of cached) {
@@ -361,7 +577,7 @@ export function createLocalVideoInstaller({ dataRoot, engineRoot, beforeInstall,
       // never a shared CONTENT_ENGINE_INSTALLER_CACHE kept for offline re-installs.
       if (target !== downloaded && !process.env.CONTENT_ENGINE_INSTALLER_CACHE && existsSync(target)) {
         await rm(downloaded, { force: true });
-        capture(`Removed the verified install cache copy ${downloaded} (${(item.bytes / 1024 ** 3).toFixed(2)} GB); the verified model is installed in ${target}.`);
+        capture(`Removed the verified install cache copy ${downloaded} (${((item.bytes || 0) / 1024 ** 3).toFixed(2)} GB); the verified model is installed in ${target}.`);
       }
       update('working', 90, 'Model installation', `${item.name} verified.`, fileStatus(item.name, { status: 'verified', receivedBytes: item.bytes, totalBytes: item.bytes, sha256: item.sha256, verification: verificationMode(item) }));
       update('working', 86 + completedBytes / job.totalBytes * 5, 'Model installation', `${item.name} is installed and verified.`);
@@ -372,12 +588,13 @@ export function createLocalVideoInstaller({ dataRoot, engineRoot, beforeInstall,
       await patchCoordinates(comfyRoot);
       if (videoModel === 'ltx13b') await patchDirectml13b(comfyRoot);
       await cp(path.join(engineRoot, 'comfy_extensions', 'content_engine_ltx'), path.join(comfyRoot, 'custom_nodes', 'content_engine_ltx'), { recursive: true, force: true });
+      if (videoModel === 'ltx23' || videoModel === 'ltx25') await prepareLtxVideoNodes(targetRoot, comfyRoot);
       if (workflowPath) {
         const saved = path.join(dataRoot, 'comfy-video-workflow.json');
         await copyFile(workflowPath, saved);
         workflowPath = saved;
       } else {
-        capture(`${profile.label} ships no bundled workflow: load the video_ltx2_5_i2v ComfyUI template (ComfyUI-LTXVideo node pack), export it in API format, and save it as the video workflow before rendering.`);
+        capture(`${profile.label} ships no bundled workflow: ${workflowGuidance(videoModel)} before rendering.`);
       }
     }
     if (profile.license) {
@@ -385,11 +602,11 @@ export function createLocalVideoInstaller({ dataRoot, engineRoot, beforeInstall,
       await mkdir(licenseRoot, { recursive: true });
       await copyFile(path.join(engineRoot, 'licenses', profile.license), path.join(licenseRoot, profile.license));
     } else {
-      capture(`${profile.label} ships no local license text; it is distributed under the LTX-2.x community license on its HuggingFace page (see README licensing notes).`);
+      capture(`${profile.label} ships no local license text; it is distributed under Lightricks' LTX-2 community license on its HuggingFace page (see README licensing notes).`);
     }
     assertActive();
     if (onInstalled) await onInstalled({ workflowPath, videoModel, model: profile.label, checkpoint: profile.checkpoint, targetRoot });
-    update('ready', 100, 'Ready', `${profile.label} is verified and ready for text-to-video and reference-guided moving shots.${workflowPath ? '' : ' It renders with a ComfyUI workflow of your own: export the video_ltx2_5_i2v template in API format and save it as the video workflow.'}`, {
+    update('ready', 100, 'Ready', `${profile.label} is verified and ready for text-to-video and reference-guided moving shots.${workflowPath ? '' : ` It renders with a ComfyUI workflow of your own: ${workflowGuidance(videoModel)}.`}`, {
       targetRoot, workflowPath, videoModel, model: profile.label, checkpoint: profile.checkpoint,
       completedAt: new Date().toISOString(), receivedBytes: null, totalBytes: job.totalBytes,
     });
@@ -398,7 +615,7 @@ export function createLocalVideoInstaller({ dataRoot, engineRoot, beforeInstall,
   function start(videoModel = 'ltx2b') {
     if (['working', 'cancelling'].includes(job.status)) return state();
     if (!Object.hasOwn(VIDEO_MODELS, videoModel)) {
-      update('error', 0, 'Unknown model', 'Choose LTX Video 2B, LTX Video 13B, Wan 2.2 or LTX-2.5.', { error: 'Unknown local video model.' });
+      update('error', 0, 'Unknown model', 'Choose LTX Video 2B, LTX Video 13B, Wan 2.2, LTX-2.3 22B or LTX-2.5 22B.', { error: 'Unknown local video model.' });
       return state();
     }
     const profile = VIDEO_MODELS[videoModel];
@@ -417,7 +634,7 @@ export function createLocalVideoInstaller({ dataRoot, engineRoot, beforeInstall,
     log = '';
     update('working', 1, 'Starting', `Checking the DirectML runtime and verified ${profile.label} cache…`, {
       targetRoot, videoModel, model: profile.label, startedAt: new Date().toISOString(), completedAt: null, error: null,
-      receivedBytes: 0, totalBytes: profile.downloads.reduce((sum, item) => sum + item.bytes, 0), files: [],
+      receivedBytes: 0, totalBytes: profile.downloads.reduce((sum, item) => sum + (item.bytes || 0), 0), files: [],
     });
     void (async () => {
       let cacheRoot = process.env.CONTENT_ENGINE_INSTALLER_CACHE ? path.resolve(process.env.CONTENT_ENGINE_INSTALLER_CACHE) : path.join(targetRoot, 'install-cache');

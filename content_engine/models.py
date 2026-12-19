@@ -141,8 +141,8 @@ class ProductionSpec:
             raise ValueError("Choose local motion or AI video generation.")
         if self.video_provider not in {"runway", "comfy"}:
             raise ValueError("Choose Runway or ComfyUI video generation.")
-        if self.video_model not in {"auto", "ltx2b", "ltx13b", "wan22", "ltx25"}:
-            raise ValueError("Choose automatic, LTX Video 2B, LTX Video 13B, Wan 2.2 TI2V-5B, or LTX-2.5 22B.")
+        if self.video_model not in {"auto", "ltx2b", "ltx13b", "wan22", "ltx23", "ltx25"}:
+            raise ValueError("Choose automatic, LTX Video 2B, LTX Video 13B, Wan 2.2 TI2V-5B, LTX-2.3 22B, or LTX-2.5 22B.")
         if len(self.continuity_bible) > 4000:
             raise ValueError("Continuity notes must be 4,000 characters or fewer.")
         if isinstance(self.reference_strength, bool) or not 0.0 <= self.reference_strength <= 1.0:
