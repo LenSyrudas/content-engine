@@ -4,7 +4,7 @@ Content Engine is a standalone Windows desktop production suite for prompt-drive
 
 ## Running the app
 
-**New here? Just run `Setup Content Engine.cmd`** (double-click it). It checks/installs Node.js 22+ and Python 3.12+ (via Windows' built-in `winget` when missing), installs Python and Node dependencies, builds the front-end, and detects your GPU to tell you which generation path fits — then prints exactly what to do next. Safe to re-run. A `setup.ps1` file contains the same logic if you prefer inspecting/running it directly.
+**New here? Just run `setup\Setup Content Engine.cmd`** (double-click it). It checks/installs Node.js 22+ and Python 3.12+ (via Windows' built-in `winget` when missing), installs Python and Node dependencies, builds the front-end, and detects your GPU to tell you which generation path fits — then prints exactly what to do next. Safe to re-run. `setup\setup.ps1` contains the same logic if you prefer inspecting/running it directly.
 
 Two ways to use Content Engine after setup:
 

@@ -24,7 +24,8 @@ function Refresh-Path {
     $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
 }
 
-$root = Split-Path -Parent $MyInvocation.MyCommand.Path
+# $PSScriptRoot is this script's own folder (setup/); the project root is its parent.
+$root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 Write-Host "Content Engine setup" -ForegroundColor White
 Write-Host "Project folder: $root"
