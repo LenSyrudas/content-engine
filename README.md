@@ -13,7 +13,12 @@ Two ways to use Content Engine after setup:
 
 ## Run the desktop application
 
-**Easiest — prebuilt download (recommended):** grab `ContentEngine-Setup-3.7.0.exe` (installer) or `ContentEngine-3.7.0.exe` (portable) from the [GitHub Releases page](https://github.com/LenSyrudas/content-engine/releases). Either is a single file that already bundles Python, Pillow/NumPy, FFmpeg, workflows, and the LTX extension — download and run, nothing else to install. SHA-256 checksums ship alongside each release. Windows will show an "Unknown Publisher" warning since this build is unsigned (see below).
+**Easiest — prebuilt download from [GitHub Releases](https://github.com/LenSyrudas/content-engine/releases):**
+
+- **`ContentEngine-3.7.0.exe` (portable, recommended)** — the actual application. Double-click it and it runs, nothing installs. This is what most people want.
+- **`ContentEngine-Setup-3.7.0.exe` (installer)** — this is an **installer, not the app**: double-clicking it opens a setup wizard (like any other Windows installer). Click through to install, then launch "Content Engine" from your Start Menu/Desktop shortcut. Don't expect the app to open just by double-clicking this file.
+
+Both bundle Python, Pillow/NumPy, FFmpeg, workflows, and the LTX extension — nothing else to install besides the install step above. SHA-256 checksums ship alongside each release. Windows will show an "Unknown Publisher" warning (click More info → Run anyway) since this build is unsigned (see below).
 
 - This project PC: double-click `Start Content Engine.cmd` to use the existing `.local-services` models. It prefers **LTX Video 2B** as the native video model whenever it is installed — LTX runs on any supported GPU, including AMD boards where Wan 2.2 (CUDA-only) cannot. Set `CONTENT_ENGINE_PREFERRED_VIDEO_MODEL=wan22` to force Wan 2.2 on an NVIDIA PC. The alternative DirectML profile selects adapter 1 (RTX 3090 Ti on this PC), compact DreamShaper keyframes and the LTX 2B workflow. The adapter number is machine-specific; use the installer on another PC.
 - (If you built locally) Portable: `release\ContentEngine-3.7.0.exe`
