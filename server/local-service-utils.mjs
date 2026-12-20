@@ -6,6 +6,12 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 
+// A stalled multi-GB download (an idled or half-open TCP connection) must error out and retry
+// with resume rather than hanging forever with no progress and no way to recover.
+const STALL_TIMEOUT_MS = Number(process.env.CONTENT_ENGINE_DOWNLOAD_STALL_TIMEOUT_MS || 60000);
+const DOWNLOAD_ATTEMPTS = 4;
+const RETRY_BASE_DELAY_MS = 2000;
+
 export async function pathExists(target) {
   try { await stat(target); return true; } catch { return false; }
 }
@@ -36,45 +42,89 @@ export async function downloadVerified(item, cacheRoot, { controller, assertActi
     return target;
   }
   const partial = `${target}.part`;
+  const stalledError = (name) => new Error(
+    `Download for ${name} stalled: no data received for ${Math.round(STALL_TIMEOUT_MS / 1000)} seconds. ` +
+    'The network connection appears to have gone quiet. Re-running setup will resume from where it stopped.',
+  );
   let received = 0;
   try { received = (await stat(partial)).size; } catch { /* Start a new download. */ }
   if (received > item.bytes) received = 0;
-  const headers = { 'User-Agent': 'ContentEngine-ManagedLocalServices/1.0' };
-  if (received) headers.Range = `bytes=${received}-`;
-  onProgress?.({ phase: received ? 'resuming' : 'downloading', item, received, completed: 0 });
-  let response = await fetch(item.url, { headers, signal: controller.signal, redirect: 'follow' });
-  if (received && response.status === 200) {
-    await response.body?.cancel();
-    received = 0;
-    response = await fetch(item.url, { headers: { 'User-Agent': headers['User-Agent'] }, signal: controller.signal, redirect: 'follow' });
-  }
-  if (!response.ok || !response.body) throw new Error(`Download failed (${response.status}): ${item.url}`);
-  if (received) {
-    if (response.status !== 206) throw new Error(`The download host did not honor the resume request for ${item.name}.`);
-    const match = response.headers.get('content-range')?.match(/^bytes (\d+)-(\d+)\/(\d+)$/i);
-    if (!match || Number(match[1]) !== received || Number(match[3]) !== item.bytes) throw new Error(`The download host returned an invalid resume range for ${item.name}.`);
-  } else {
-    const length = Number(response.headers.get('content-length'));
-    if (length && length !== item.bytes) throw new Error(`The download host returned an unexpected size for ${item.name}.`);
-  }
-  const source = Readable.fromWeb(response.body);
-  source.on('data', (chunk) => {
-    received += chunk.length;
-    if (received > item.bytes) {
-      source.destroy(new Error(`The download exceeded the expected size for ${item.name}.`));
-      return;
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      assertActive();
+      if (attempt > 1) {
+        // Recompute how much the previous (possibly interrupted) attempt actually wrote
+        // so the Range resume below sends an accurate starting offset.
+        try { received = (await stat(partial)).size; } catch { received = 0; }
+        if (received > item.bytes) received = 0;
+        onProgress?.({ phase: received ? 'resuming' : 'downloading', item, received, completed: 0 });
+      }
+      const headers = { 'User-Agent': 'ContentEngine-ManagedLocalServices/1.0' };
+      if (received) headers.Range = `bytes=${received}-`;
+      let response = await fetch(item.url, { headers, signal: controller.signal, redirect: 'follow' });
+      if (received && response.status === 200) {
+        await response.body?.cancel();
+        received = 0;
+        response = await fetch(item.url, { headers: { 'User-Agent': headers['User-Agent'] }, signal: controller.signal, redirect: 'follow' });
+      }
+      if (!response.ok || !response.body) {
+        const status = response.status;
+        await response.body?.cancel?.();
+        throw new Error(`Download failed (${status}): ${item.url}`);
+      }
+      if (received) {
+        if (response.status !== 206) throw new Error(`The download host did not honor the resume request for ${item.name}.`);
+        const rangeMatch = response.headers.get('content-range')?.match(/^bytes (\d+)-(\d+)\/(\d+)$/i);
+        if (!rangeMatch || Number(rangeMatch[1]) !== received || Number(rangeMatch[3]) !== item.bytes) {
+          throw new Error(`The download host returned an invalid resume range for ${item.name}.`);
+        }
+      } else {
+        const length = Number(response.headers.get('content-length'));
+        if (length && length !== item.bytes) throw new Error(`The download host returned an unexpected size for ${item.name}.`);
+      }
+      const source = Readable.fromWeb(response.body);
+      let stallTimer = null;
+      const armStallTimer = () => {
+        clearTimeout(stallTimer);
+        stallTimer = setTimeout(() => source.destroy(stalledError(item.name)), STALL_TIMEOUT_MS);
+      };
+      const clearStallTimer = () => { clearTimeout(stallTimer); stallTimer = null; };
+      armStallTimer();
+      source.on('data', (chunk) => {
+        received += chunk.length;
+        if (received > item.bytes) {
+          clearStallTimer();
+          source.destroy(new Error(`The download exceeded the expected size for ${item.name}.`));
+          return;
+        }
+        armStallTimer();
+        onProgress?.({ phase: 'downloading', item, received, completed: 0 });
+      });
+      source.on('end', clearStallTimer);
+      source.on('error', clearStallTimer);
+      try {
+        await pipeline(source, createWriteStream(partial, { flags: received ? 'a' : 'w' }));
+      } finally {
+        clearStallTimer();
+      }
+      assertActive();
+      if (received !== item.bytes) throw new Error(`Incomplete download for ${item.name}: ${received} of ${item.bytes} bytes. Run setup again to resume.`);
+      onProgress?.({ phase: 'verifying', item, received, completed: 0 });
+      const actual = await fileSha256(partial, assertActive);
+      if (actual !== item.sha256.toLowerCase()) throw new Error(`Checksum mismatch for ${item.name}. Expected ${item.sha256}, received ${actual}. The unverified file was not installed.`);
+      await rename(partial, target);
+      onProgress?.({ phase: 'verified', item, received, completed: item.bytes });
+      return target;
+    } catch (error) {
+      if (error?.message === 'Installation cancelled.') throw error;
+      if (controller.signal.aborted) throw error;
+      const retryable = attempt < DOWNLOAD_ATTEMPTS;
+      if (!retryable) throw error;
+      const delay = RETRY_BASE_DELAY_MS * 2 ** (attempt - 1);
+      onProgress?.({ phase: 'retrying', item, received, completed: 0, attempt, error: error.message });
+      await new Promise((resolve) => setTimeout(resolve, delay));
     }
-    onProgress?.({ phase: 'downloading', item, received, completed: 0 });
-  });
-  await pipeline(source, createWriteStream(partial, { flags: received ? 'a' : 'w' }));
-  assertActive();
-  if (received !== item.bytes) throw new Error(`Incomplete download for ${item.name}: ${received} of ${item.bytes} bytes. Run setup again to resume.`);
-  onProgress?.({ phase: 'verifying', item, received, completed: 0 });
-  const actual = await fileSha256(partial, assertActive);
-  if (actual !== item.sha256.toLowerCase()) throw new Error(`Checksum mismatch for ${item.name}. Expected ${item.sha256}, received ${actual}. The unverified file was not installed.`);
-  await rename(partial, target);
-  onProgress?.({ phase: 'verified', item, received, completed: item.bytes });
-  return target;
+  }
 }
 
 export function createProcessRunner({ isCancelled, capture, setProcess }) {
