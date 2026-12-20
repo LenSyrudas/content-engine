@@ -27,7 +27,14 @@ export async function fileSha256(target, assertActive = () => {}) {
 
 export async function verifiedFile(target, item, assertActive) {
   try {
-    return (await stat(target)).size === item.bytes && await fileSha256(target, assertActive) === item.sha256.toLowerCase();
+    const info = await stat(target);
+    if (Number.isSafeInteger(item.bytes) && item.bytes > 0 && info.size !== item.bytes) return false;
+    if (typeof item.sha256 === 'string' && /^[A-F0-9]{64}$/i.test(item.sha256)) {
+      return await fileSha256(target, assertActive) === item.sha256.toLowerCase();
+    }
+    // No pin published for this item (e.g. get-pip.py, a documented always-latest bootstrap
+    // script) - presence of the cached file is the only meaningful check we can do.
+    return info.size > 0;
   } catch (error) {
     if (error.message === 'Installation cancelled.') throw error;
     return false;
@@ -75,12 +82,16 @@ export async function downloadVerified(item, cacheRoot, { controller, assertActi
       if (received) {
         if (response.status !== 206) throw new Error(`The download host did not honor the resume request for ${item.name}.`);
         const rangeMatch = response.headers.get('content-range')?.match(/^bytes (\d+)-(\d+)\/(\d+)$/i);
-        if (!rangeMatch || Number(rangeMatch[1]) !== received || Number(rangeMatch[3]) !== item.bytes) {
-          throw new Error(`The download host returned an invalid resume range for ${item.name}.`);
-        }
+        if (!rangeMatch || Number(rangeMatch[1]) !== received) throw new Error(`The download host returned an invalid resume range for ${item.name}.`);
       } else {
+        // Only enforce an exact content-length match when an exact size is actually pinned.
+        // Unpinned items (e.g. get-pip.py, a documented always-latest bootstrap script) skip
+        // this check since their size is expected to change upstream without notice.
         const length = Number(response.headers.get('content-length'));
-        if (length && length !== item.bytes) throw new Error(`The download host returned an unexpected size for ${item.name}.`);
+        if (length && Number.isSafeInteger(item.bytes) && item.bytes > 0 && length !== item.bytes) {
+          throw new Error(`The download host returned an unexpected size for ${item.name}.`);
+        }
+        if (!received && Number.isSafeInteger(item.bytes) && item.bytes > 0) received = 0;
       }
       const source = Readable.fromWeb(response.body);
       let stallTimer = null;
@@ -108,12 +119,22 @@ export async function downloadVerified(item, cacheRoot, { controller, assertActi
         clearStallTimer();
       }
       assertActive();
-      if (received !== item.bytes) throw new Error(`Incomplete download for ${item.name}: ${received} of ${item.bytes} bytes. Run setup again to resume.`);
-      onProgress?.({ phase: 'verifying', item, received, completed: 0 });
-      const actual = await fileSha256(partial, assertActive);
-      if (actual !== item.sha256.toLowerCase()) throw new Error(`Checksum mismatch for ${item.name}. Expected ${item.sha256}, received ${actual}. The unverified file was not installed.`);
+      // Only enforce exact size when an exact size is actually pinned (see verifiedFile()).
+      if (Number.isSafeInteger(item.bytes) && item.bytes > 0 && received !== item.bytes) {
+        throw new Error(`Incomplete download for ${item.name}: ${received} of ${item.bytes} bytes. Run setup again to resume.`);
+      }
+      const verification = Number.isSafeInteger(item.bytes) && item.bytes > 0
+        ? (typeof item.sha256 === 'string' && /^[A-F0-9]{64}$/i.test(item.sha256) ? 'sha256' : 'size-only')
+        : 'unverified';
+      onProgress?.({ phase: 'verifying', item, received, completed: 0, verification });
+      if (typeof item.sha256 === 'string' && /^[A-F0-9]{64}$/i.test(item.sha256)) {
+        const actual = await fileSha256(partial, assertActive);
+        if (actual !== item.sha256.toLowerCase()) throw new Error(`Checksum mismatch for ${item.name}. Expected ${item.sha256}, received ${actual}. The unverified file was not installed.`);
+      } else if (received <= 0) {
+        throw new Error(`Download for ${item.name} produced no readable content.`);
+      }
       await rename(partial, target);
-      onProgress?.({ phase: 'verified', item, received, completed: item.bytes });
+      onProgress?.({ phase: 'verified', item, received, completed: item.bytes > 0 ? item.bytes : received, verification });
       return target;
     } catch (error) {
       if (error?.message === 'Installation cancelled.') throw error;

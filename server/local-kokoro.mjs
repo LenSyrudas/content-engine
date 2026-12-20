@@ -7,8 +7,12 @@ export const KOKORO_MODEL = 'kokoro-82m';
 export const KOKORO_ENDPOINT = 'http://127.0.0.1:5050/v1';
 export const KOKORO_ORIGIN = 'http://127.0.0.1:5050';
 const GET_PIP = {
+  // PyPA's bootstrap script is a documented "always latest" moving target - a hardcoded
+  // byte/SHA-256 pin for it is guaranteed to eventually drift and break installation every
+  // few months. Not pinned: presence of a readable downloaded file is the only meaningful
+  // check possible for this convenience script (it is not a model or encrypted asset).
   name: 'get-pip.py', url: 'https://bootstrap.pypa.io/get-pip.py',
-  bytes: 2397294, sha256: '356e0d0de21cdc348c3394084d90939b85e4246c4d14c76aee6ca4f46646ea98',
+  bytes: null, sha256: null,
 };
 const DOWNLOADS = [
   {

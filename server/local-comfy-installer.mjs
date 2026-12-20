@@ -15,9 +15,12 @@ const DOWNLOADS = {
     sha256: 'CA3155F192E3089C3324D252359854B8FF2EB253EB25FBB62D2AD66D941BC4B9',
   },
   pip: {
+    // PyPA's bootstrap script is a documented "always latest" moving target - a hardcoded
+    // SHA-256 pin for it is guaranteed to eventually drift and break installation.
+    // Not pinned: the file is accepted unverified, matching get-pip's own published guidance.
     name: 'get-pip.py',
     url: 'https://bootstrap.pypa.io/get-pip.py',
-    sha256: '356E0D0DE21CDC348C3394084D90939B85E4246C4D14C76AEE6CA4F46646EA98',
+    sha256: null,
   },
   directml: {
     name: 'torch_directml-0.2.5.dev240914-cp312-cp312-win_amd64.whl',
@@ -80,8 +83,9 @@ export function createLocalComfyInstaller({ dataRoot, python, beforeInstall, onI
   async function download(item, cacheRoot, startPercent, span) {
     await mkdir(cacheRoot, { recursive: true });
     const target = path.join(cacheRoot, item.name);
+    const pinned = typeof item.sha256 === 'string' && /^[A-F0-9]{64}$/i.test(item.sha256);
     if (await exists(target)) {
-      if (await sha256(target) === item.sha256) return target;
+      if (!pinned || await sha256(target) === item.sha256) return target;
       await rm(target, { force: true });
     }
     const partial = `${target}.part`;
@@ -96,8 +100,12 @@ export function createLocalComfyInstaller({ dataRoot, python, beforeInstall, onI
       update('working', startPercent + (total ? received / total : 0) * span, job.stage, `Downloading ${item.name} · ${(received / 1024 ** 2).toFixed(0)} MB${total ? ` of ${(total / 1024 ** 2).toFixed(0)} MB` : ''}`, { receivedBytes: received, totalBytes: total || null });
     });
     await pipeline(source, createWriteStream(partial));
-    const actual = await sha256(partial);
-    if (actual !== item.sha256) throw new Error(`Checksum mismatch for ${item.name}. Expected ${item.sha256}, received ${actual}.`);
+    if (pinned) {
+      const actual = await sha256(partial);
+      if (actual !== item.sha256) throw new Error(`Checksum mismatch for ${item.name}. Expected ${item.sha256}, received ${actual}.`);
+    } else if (received <= 0) {
+      throw new Error(`Download for ${item.name} produced no readable content.`);
+    }
     await rename(partial, target);
     return target;
   }
