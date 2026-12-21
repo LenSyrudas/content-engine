@@ -55,7 +55,8 @@ export async function downloadVerified(item, cacheRoot, { controller, assertActi
   );
   let received = 0;
   try { received = (await stat(partial)).size; } catch { /* Start a new download. */ }
-  if (received > item.bytes) received = 0;
+  const sizePinned = Number.isSafeInteger(item.bytes) && item.bytes > 0;
+  if (sizePinned && received > item.bytes) received = 0;
   for (let attempt = 1; ; attempt += 1) {
     try {
       assertActive();
@@ -63,7 +64,7 @@ export async function downloadVerified(item, cacheRoot, { controller, assertActi
         // Recompute how much the previous (possibly interrupted) attempt actually wrote
         // so the Range resume below sends an accurate starting offset.
         try { received = (await stat(partial)).size; } catch { received = 0; }
-        if (received > item.bytes) received = 0;
+        if (sizePinned && received > item.bytes) received = 0;
         onProgress?.({ phase: received ? 'resuming' : 'downloading', item, received, completed: 0 });
       }
       const headers = { 'User-Agent': 'ContentEngine-ManagedLocalServices/1.0' };
@@ -103,7 +104,7 @@ export async function downloadVerified(item, cacheRoot, { controller, assertActi
       armStallTimer();
       source.on('data', (chunk) => {
         received += chunk.length;
-        if (received > item.bytes) {
+        if (sizePinned && received > item.bytes) {
           clearStallTimer();
           source.destroy(new Error(`The download exceeded the expected size for ${item.name}.`));
           return;
