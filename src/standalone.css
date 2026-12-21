@@ -94,6 +94,9 @@
 .reference-strength-control small { grid-column: 1 / -1; color: #818b96; font-size: 9px; line-height: 1.6; }
 .continuity-review { margin: 0 0 16px; padding: 12px 14px; border: 1px solid #e5b96f30; border-radius: 9px; color: #c9b99e; background: #e5b96f09; font-size: 10px; line-height: 1.65; }
 .continuity-review strong { display: block; margin-bottom: 3px; color: var(--studio-gold); }
+.generation-mode-warning { margin: 0 0 16px; padding: 12px 14px; border: 1px solid #e56f6f55; border-radius: 9px; color: #e8c4c4; background: #e56f6f12; font-size: 10px; line-height: 1.65; }
+.generation-mode-warning strong { display: block; margin-bottom: 4px; color: #f0a0a0; }
+.generation-mode-warning small { display: block; color: #d8b0b0; }
 .review-state { min-height: 430px; display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 18px; padding: 42px; }
 .review-state h2 { margin: 0; font-size: 30px; }
 .review-state p { max-width: 430px; color: #8e96a3; line-height: 1.7; }

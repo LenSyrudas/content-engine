@@ -581,6 +581,32 @@ export default function ContentStudio({ health }) {
             ) : complete ? (
               <div className="production-result">
                 <div className="result-kicker"><span><Check size={14} /></span> MASTER READY <small>{project.media?.durationSeconds}s · {project.smoothUrl ? '60 FPS INTERPOLATED' : '24 FPS'} · H.264</small></div>
+                {(() => {
+                  const mode = project.media?.videoGenerationMode;
+                  const keyframeWarnings = project.media?.aiKeyframeWarnings || [];
+                  const videoWarnings = project.media?.aiVideoWarnings || [];
+                  const isRealAiVideo = mode === 'ComfyUI AI video' || mode === 'Runway AI video';
+                  const isPureFallback = mode === 'Local animated keyframes';
+                  if (!isRealAiVideo && (isPureFallback || keyframeWarnings.length || videoWarnings.length)) {
+                    return (
+                      <div className="generation-mode-warning" role="alert">
+                        <strong>
+                          {isPureFallback
+                            ? 'This production used procedural fallback plates, not real scene-matched AI imagery.'
+                            : 'Some shots fell back to procedural placeholder content instead of real AI imagery.'}
+                        </strong>
+                        <small>
+                          {isPureFallback
+                            ? 'The local motion-design engine generated abstract plates instead of images/video matching your prompt. Configure ComfyUI (images+video) in AI provider setup, then regenerate for real scene-matched content.'
+                            : 'Real AI generation failed for one or more shots and fell back to abstract placeholder plates. See the details below, fix the reported cause, then regenerate these shots.'}
+                          {keyframeWarnings.length > 0 ? ` Keyframe issues: ${keyframeWarnings.length} shot(s) — ${keyframeWarnings.slice(0, 3).join('; ')}` : ''}
+                          {videoWarnings.length > 0 ? ` Video issues: ${videoWarnings.length} shot(s) — ${videoWarnings.slice(0, 3).join('; ')}` : ''}
+                        </small>
+                      </div>
+                    );
+                  }
+                  return null;
+                })()}
                 <div className={`master-frame ratio-${(project.spec.aspectRatio || aspectRatio).replace(':', '-').replace('.', '-')}`}>
                   <video src={project.smoothUrl || project.videoUrl} poster={project.posterUrl} controls playsInline preload="metadata" />
                 </div>
