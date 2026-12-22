@@ -599,12 +599,23 @@ export async function registerContentEngine(app, context) {
   function comfyImageConfigured() {
     const endpoint = process.env.CONTENT_ENGINE_COMFY_BASE_URL ?? PROVIDER_DEFAULTS.CONTENT_ENGINE_COMFY_BASE_URL;
     const checkpoint = process.env.CONTENT_ENGINE_COMFY_CHECKPOINT || localComfy.state().defaultCheckpoint;
-    return Boolean(endpoint && (checkpoint || process.env.CONTENT_ENGINE_COMFY_IMAGE_WORKFLOW));
+    // Managed installs discover real checkpoint files automatically. External ComfyUI setups
+    // (common on AMD Vulkan/ROCm, see AMD-SETUP.md) are never folder-scanned by us, so an
+    // explicitly configured non-default endpoint counts as configured too - actual failures
+    // still surface clearly at generation time instead of being pre-blocked here.
+    const customExternalEndpoint = Boolean(process.env.CONTENT_ENGINE_COMFY_BASE_URL && process.env.CONTENT_ENGINE_COMFY_BASE_URL.replace(/\/+$/, '') !== PROVIDER_DEFAULTS.CONTENT_ENGINE_COMFY_BASE_URL.replace(/\/+$/, ''));
+    return Boolean(endpoint && (checkpoint || process.env.CONTENT_ENGINE_COMFY_IMAGE_WORKFLOW || customExternalEndpoint));
   }
 
   function comfyVideoConfigured() {
     const endpoint = process.env.CONTENT_ENGINE_COMFY_BASE_URL ?? PROVIDER_DEFAULTS.CONTENT_ENGINE_COMFY_BASE_URL;
-    return Boolean(endpoint && (process.env.CONTENT_ENGINE_COMFY_VIDEO_WORKFLOW || localVideoInstaller.state().models.wan22.installed));
+    const models = localVideoInstaller.state().models;
+    // Any locally-installed video model tier counts as "ComfyUI video is set up", not just Wan 2.2 —
+    // LTX 2B/13B/2.3/2.5 are the default and most common installs, especially on non-NVIDIA hardware
+    // where Wan's CUDA requirement cannot be met.
+    const anyVideoModelInstalled = Boolean(models.ltx2b?.installed || models.ltx13b?.installed || models.ltx23?.installed || models.ltx25?.installed || models.wan22?.installed);
+    const customExternalEndpoint = Boolean(process.env.CONTENT_ENGINE_COMFY_BASE_URL && process.env.CONTENT_ENGINE_COMFY_BASE_URL.replace(/\/+$/, '') !== PROVIDER_DEFAULTS.CONTENT_ENGINE_COMFY_BASE_URL.replace(/\/+$/, ''));
+    return Boolean(endpoint && (process.env.CONTENT_ENGINE_COMFY_VIDEO_WORKFLOW || anyVideoModelInstalled || customExternalEndpoint));
   }
 
   function resolvePreferredVideoModel(models = localVideoInstaller.state().models) {
