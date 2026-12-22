@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, session, shell } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, session, shell } = require('electron');
 const { spawn, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const net = require('node:net');
@@ -127,6 +127,20 @@ function configureDownloads() {
   });
 }
 
+function configureLocalServicesFolderPicker() {
+  // One explicit channel, one purpose: the renderer can only request the native
+  // folder dialog for the models install location and receives a single path (or
+  // null) back. Nothing else is reachable from the sandboxed preload bridge.
+  ipcMain.handle('content-engine:select-local-services-folder', async () => {
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: 'Choose where Content Engine installs models and local services',
+      defaultPath: path.join(app.getPath('userData'), 'workspace', 'local-services'),
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    return result.canceled ? null : result.filePaths[0] || null;
+  });
+}
+
 async function runSmokeTest() {
   const result = await mainWindow.webContents.executeJavaScript(`(async () => {
     const response = await fetch('/api/health');
@@ -153,6 +167,11 @@ async function runSmokeTest() {
       } catch { /* Provider setup is loading. */ }
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
+    // The checks above match static panel text; the install-location line renders the
+    // fetched resolved path, so wait for the UI to commit it before scraping the DOM.
+    for (let attempt = 0; attempt < 50 && providers?.resolvedLocalServicesRoot && !document.body.textContent.includes(providers.resolvedLocalServicesRoot); attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
     return {
       defaultBackend: providers?.settings?.CONTENT_ENGINE_COMFY_DEVICE,
       hasSelector: document.body.textContent.includes('DirectML · GPU (default)'),
@@ -161,6 +180,8 @@ async function runSmokeTest() {
       hasVideoInstaller: document.body.textContent.includes('Install LTX AI video'),
       hasOllamaInstaller: Boolean(document.querySelector('[data-managed-service="ollama"] progress')) && document.body.textContent.includes('Install local writing (Ollama)'),
       hasKokoroInstaller: Boolean(document.querySelector('[data-managed-service="kokoro"] progress')) && document.body.textContent.includes('Install local narration (Kokoro)'),
+      installLocationShown: Boolean(providers?.resolvedLocalServicesRoot) && document.body.textContent.includes(providers.resolvedLocalServicesRoot),
+      folderPickerBridge: typeof window.contentEngine?.selectLocalServicesFolder === 'function',
       aiImagesEnabled: Boolean(document.querySelector('.ai-frame-toggle input')?.checked),
       selectedVideoModel: [...document.querySelectorAll('select')].find(select => [...select.options].some(option => option.value === 'wan22'))?.value,
       selectedWriter: [...document.querySelectorAll('select')].find(select => [...select.options].some(option => option.value === 'qwen3.8:27b'))?.value,
@@ -169,7 +190,7 @@ async function runSmokeTest() {
       videoMode: [...document.querySelectorAll('select')].find((select) => [...select.options].some((option) => option.value === 'ai-video'))?.value || null
     };
   })()`);
-  if (result.localCompute.defaultBackend !== 'directml' || !result.localCompute.hasSelector || !result.localCompute.hasInstaller || !result.localCompute.hasInstallerProgress || !result.localCompute.hasVideoInstaller || !result.localCompute.hasOllamaInstaller || !result.localCompute.hasKokoroInstaller) throw new Error(`Local compute or installer validation failed: ${JSON.stringify(result.localCompute)}`);
+  if (result.localCompute.defaultBackend !== 'directml' || !result.localCompute.hasSelector || !result.localCompute.hasInstaller || !result.localCompute.hasInstallerProgress || !result.localCompute.hasVideoInstaller || !result.localCompute.hasOllamaInstaller || !result.localCompute.hasKokoroInstaller || !result.localCompute.installLocationShown || !result.localCompute.folderPickerBridge) throw new Error(`Local compute or installer validation failed: ${JSON.stringify(result.localCompute)}`);
   if (process.env.CONTENT_ENGINE_DESKTOP_COMFY_SMOKE === '1' && !result.localCompute.aiImagesEnabled) throw new Error(`ComfyUI keyframes are not the default desktop image generator: ${JSON.stringify(result.localCompute)}`);
   if (process.env.CONTENT_ENGINE_DESKTOP_QWEN_WAN_SMOKE === '1') {
     const { selectedWriter, selectedVideoModel, autoRetake, visionModel, videoMode } = result.localCompute;
@@ -344,7 +365,7 @@ async function createWindow() {
     backgroundColor: '#0c0c12',
     autoHideMenuBar: true,
     icon: path.join(__dirname, '..', 'build', 'icon.png'),
-    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
+    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, preload: path.join(__dirname, 'preload.cjs') },
   });
   mainWindow.once('ready-to-show', () => mainWindow.show());
   mainWindow.on('closed', () => { mainWindow = null; });
@@ -374,6 +395,7 @@ if (!hasLock) {
     try {
       configureDownloads();
       configureUpdates();
+      configureLocalServicesFolderPicker();
       await startApi();
       await createWindow();
     } catch (error) {

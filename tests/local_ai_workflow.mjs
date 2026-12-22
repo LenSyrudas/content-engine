@@ -99,6 +99,7 @@ const server = spawn(process.execPath, ['server/index.mjs'], {
     CONTENT_ENGINE_COMFY_CHECKPOINT: '',
     CONTENT_ENGINE_COMFY_IMAGE_WORKFLOW: '',
     CONTENT_ENGINE_COMFY_VIDEO_WORKFLOW: '',
+    CONTENT_ENGINE_LOCAL_SERVICES_ROOT: '',
     CONTENT_ENGINE_COMFY_POLL_INTERVAL: '0.01',
     CONTENT_ENGINE_LOCAL_VOICE_BASE_URL: '',
   },
@@ -180,6 +181,16 @@ try {
   const current = await (await fetch(`${api}/api/content-engine/providers`)).json();
   if (current.settings.CONTENT_ENGINE_COMFY_CHECKPOINT !== 'mock-checkpoint.safetensors' || !current.workflows.video) throw new Error('Rejected workflow partially changed provider settings.');
   if (JSON.stringify(current).includes('never-return-this-credential')) throw new Error('Provider API exposed a saved credential.');
+
+  const expectedInstallRoot = path.resolve(dataDir, 'local-services');
+  if (current.resolvedLocalServicesRoot !== expectedInstallRoot) throw new Error(`The default models install location is not the workspace local-services folder: ${JSON.stringify(current.resolvedLocalServicesRoot)}`);
+  const chosenRoot = path.join(dataDir, 'chosen-services');
+  const relocated = await fetch(`${api}/api/content-engine/providers`, {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ settings: { CONTENT_ENGINE_LOCAL_SERVICES_ROOT: chosenRoot } }),
+  });
+  const relocatedConfiguration = await relocated.json();
+  if (!relocated.ok || relocatedConfiguration.resolvedLocalServicesRoot !== path.resolve(chosenRoot)) throw new Error(`The chosen models install folder was not applied: ${JSON.stringify(relocatedConfiguration.resolvedLocalServicesRoot)}`);
 
   const imageProduction = await createProduction('local');
   if (imageProduction.media.aiKeyframes !== 1 || imageProduction.media.aiKeyframeProvider !== 'comfy' || imageProduction.package.shots.length !== 1) throw new Error(`ComfyUI image content was not generated: ${JSON.stringify(imageProduction.media)}`);

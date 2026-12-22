@@ -45,6 +45,7 @@
       "dist/**/*",
       "server/**/*",
       "desktop/main.cjs",
+      "desktop/preload.cjs",
       "build/icon.png",
       "package.json"
     ],

@@ -674,6 +674,10 @@ export async function registerContentEngine(app, context) {
   function providerConfiguration() {
     return {
       settings: Object.fromEntries(PROVIDER_SETTING_KEYS.map((key) => [key, process.env[key] ?? PROVIDER_DEFAULTS[key]])),
+      // The folder every managed installer resolves first (explicit override, else the
+      // workspace local-services folder). Exposed so the UI can show where model and
+      // service files actually land instead of echoing the raw setting back at the user.
+      resolvedLocalServicesRoot: path.resolve(process.env.CONTENT_ENGINE_LOCAL_SERVICES_ROOT || path.join(dataRoot, 'local-services')),
       configured: {
         llm: isLoopbackUrl(process.env.CONTENT_MACHINE_LLM_BASE_URL || ''),
         image: comfyImageConfigured(),

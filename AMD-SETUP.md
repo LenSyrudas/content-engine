@@ -96,6 +96,7 @@ LTX-2.5 is a **22B-parameter joint audio-video DiT with a Gemma-4 12B text encod
 2. In the app, open **AI provider setup** and select the local ComfyUI pieces:
    - **Installed image checkpoint:** the exact installed filename, e.g. `Realistic_Vision_V6.0_NV_B1_fp16.safetensors`.
    - **Video API workflow:** pick `workflows\ltx-video-api.json` from this project folder (the workflow file picker saves an absolute path).
+   - **Local installation folder:** the resolved folder managed ComfyUI and model downloads install into (now shown live in the panel, with a **Choose folder…** picker in the desktop app). Your external ComfyUI is not managed through this field — on this external path nothing is installed into its folders.
    The auto-detected endpoint is `http://127.0.0.1:8188`; to run ComfyUI on another loopback port, set `CONTENT_ENGINE_COMFY_BASE_URL` in `provider.env` (below).
 3. In the brief, choose **AI-generated video → ComfyUI · LTX native AI video**. Leave **Wan 2.2** alone — the UI labels it CUDA/NVIDIA because it is.
 4. Leave `CONTENT_ENGINE_COMFY_DEVICE` alone — it only governs the *managed* launch; an external endpoint controls its own device.

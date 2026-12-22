@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Check, LoaderCircle, Save, ShieldCheck } from 'lucide-react';
+import { Check, FolderOpen, LoaderCircle, Save, ShieldCheck } from 'lucide-react';
 import ManagedServiceCard from './ManagedServiceCard';
 
 export default function ProviderStudio({ onSaved }) {
@@ -18,6 +18,8 @@ export default function ProviderStudio({ onSaved }) {
   const [localOllamaInstall, setLocalOllamaInstall] = useState(null);
   const [localKokoro, setLocalKokoro] = useState(null);
   const [localKokoroInstall, setLocalKokoroInstall] = useState(null);
+  const [resolvedLocalServicesRoot, setResolvedLocalServicesRoot] = useState('');
+  const [videoModelInstallNote, setVideoModelInstallNote] = useState('');
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
 
@@ -32,6 +34,13 @@ export default function ProviderStudio({ onSaved }) {
     setLocalOllamaInstall(data.localOllamaInstall);
     setLocalKokoro(data.localKokoro);
     setLocalKokoroInstall(data.localKokoroInstall);
+    setResolvedLocalServicesRoot(data.resolvedLocalServicesRoot || '');
+    // The video installer places models next to an already-detected DirectML runtime even
+    // when that differs from the resolved local-services folder (development machines with
+    // a separate .local-services). Surface that instead of hiding where files really land.
+    const servicesOverride = data.settings?.CONTENT_ENGINE_LOCAL_SERVICES_ROOT || '';
+    const directmlRoot = data.localComfy?.installations?.directml?.root || '';
+    setVideoModelInstallNote(!servicesOverride && directmlRoot && directmlRoot !== data.resolvedLocalServicesRoot ? directmlRoot : '');
   }
 
   useEffect(() => {
@@ -48,6 +57,7 @@ export default function ProviderStudio({ onSaved }) {
   const installations = { 'local-comfy': localComfyInstall, 'local-video': localVideoInstall, 'local-ollama': localOllamaInstall, 'local-kokoro': localKokoroInstall };
   const activeInstallerKind = Object.keys(installations).find((kind) => installations[kind]?.active) || null;
   const anyInstallerActive = Boolean(activeInstallerKind);
+  const folderPickerAvailable = typeof window.contentEngine?.selectLocalServicesFolder === 'function';
   useEffect(() => {
     if (!activeInstallerKind) return undefined;
     const timer = setInterval(async () => {
@@ -76,6 +86,16 @@ export default function ProviderStudio({ onSaved }) {
 
   function update(key, value) {
     setSettings((current) => ({ ...current, [key]: value }));
+  }
+
+  async function chooseLocalServicesFolder() {
+    setError('');
+    try {
+      const folder = await window.contentEngine?.selectLocalServicesFolder?.();
+      if (folder) update('CONTENT_ENGINE_LOCAL_SERVICES_ROOT', folder);
+    } catch (caught) {
+      setError(`The installation folder could not be selected: ${caught.message}`);
+    }
   }
 
   async function selectWorkflow(kind, file) {
@@ -274,6 +294,8 @@ export default function ProviderStudio({ onSaved }) {
             </div>
             <label>Local compute<select disabled={anyInstallerActive} value={settings.CONTENT_ENGINE_COMFY_DEVICE || 'directml'} onChange={(event) => update('CONTENT_ENGINE_COMFY_DEVICE', event.target.value)}><option value="directml">DirectML · GPU (default)</option><option value="cpu">CPU · compatibility fallback</option></select></label>
             <label>Local installation folder<input disabled={anyInstallerActive} value={settings.CONTENT_ENGINE_LOCAL_SERVICES_ROOT || ''} onChange={(event) => update('CONTENT_ENGINE_LOCAL_SERVICES_ROOT', event.target.value)} placeholder="Optional path to your local-services folder" /><small>Use a folder containing ComfyUI-DirectML / comfyui-directml-venv, or ComfyUI / comfyui-venv. Save after changing this path.</small></label>
+            <div className="local-runtime-actions"><button className="secondary-button" disabled={!folderPickerAvailable || anyInstallerActive} onClick={chooseLocalServicesFolder}><FolderOpen size={14} />Choose folder…</button>{!folderPickerAvailable && <small>Folder picker available in the desktop app; type or paste a path here instead.</small>}</div>
+            <div className="local-runtime-status local-install-location"><strong>Models and services currently install to:</strong><span>{resolvedLocalServicesRoot || '…'}</span>{videoModelInstallNote ? <span>Video models install next to the detected ComfyUI runtime in {videoModelInstallNote}, not the folder above.</span> : null}</div>
             <div className={`local-runtime-status ${localComfy?.running ? 'running' : ''}`}><strong>{localComfy?.starting ? 'Starting ComfyUI…' : localComfy?.running ? localComfy.external ? 'External ComfyUI detected' : `ComfyUI running · ${localComfy.runningBackend === 'cuda' ? 'NVIDIA CUDA · Wan' : localComfy.runningBackend === 'directml' ? 'DirectML GPU' : 'CPU'}` : 'Local ComfyUI stopped'}</strong><span>{localComfy?.external ? 'The external service controls its own compute device.' : `DirectML: ${localComfy?.installations?.directml?.available ? 'installed' : 'not found'} · CPU: ${localComfy?.installations?.cpu?.available ? 'installed' : 'not found'}`}</span></div>
             <div className="local-runtime-actions"><button className="secondary-button" disabled={anyInstallerActive || runtimeBusy || busy} onClick={() => controlLocalComfy('start')}>{runtimeBusy ? <LoaderCircle className="spin" size={15} /> : null}{runtimeBusy ? 'Starting…' : `Start ${settings.CONTENT_ENGINE_COMFY_DEVICE === 'cpu' ? 'CPU' : 'DirectML'} ComfyUI`}</button>{localComfy?.managed && localComfy.running && <button className="secondary-button" disabled={anyInstallerActive || runtimeBusy} onClick={() => controlLocalComfy('stop')}>Stop local ComfyUI</button>}</div>
             <small>DirectML is the default and does not require NVML. Switching backends stops the managed service first. External ComfyUI services are left running.</small>
