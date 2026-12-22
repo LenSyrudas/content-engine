@@ -1,4 +1,4 @@
-# Content Engine 3.7.5
+# Content Engine 3.8.0
 
 Content Engine is a standalone Windows desktop production suite for prompt-driven cinematic content. It is independent from PromptCut and Content Machine, with its own app identity, local workspace, API, and executables. Five specialist agents develop the brief, screenplay, shot design, sound direction, and production review.
 
@@ -15,14 +15,14 @@ Two ways to use Content Engine after setup:
 
 **Easiest — prebuilt download from [GitHub Releases](https://github.com/LenSyrudas/content-engine/releases):**
 
-- **`ContentEngine-3.7.5.exe` (portable, recommended)** — the actual application. Double-click it and it runs, nothing installs. This is what most people want.
-- **`ContentEngine-Setup-3.7.5.exe` (installer)** — this is an **installer, not the app**: double-clicking it opens a setup wizard (like any other Windows installer). Click through to install, then launch "Content Engine" from your Start Menu/Desktop shortcut. Don't expect the app to open just by double-clicking this file.
+- **`ContentEngine-3.8.0.exe` (portable, recommended)** — the actual application. Double-click it and it runs, nothing installs. This is what most people want.
+- **`ContentEngine-Setup-3.8.0.exe` (installer)** — this is an **installer, not the app**: double-clicking it opens a setup wizard (like any other Windows installer). Click through to install, then launch "Content Engine" from your Start Menu/Desktop shortcut. Don't expect the app to open just by double-clicking this file.
 
 Both bundle Python, Pillow/NumPy, FFmpeg, workflows, and the LTX extension — nothing else to install besides the install step above. SHA-256 checksums ship alongside each release. Windows will show an "Unknown Publisher" warning (click More info → Run anyway) since this build is unsigned (see below).
 
 - This project PC: double-click `Start Content Engine.cmd` to use the existing `.local-services` models. It prefers **LTX Video 2B** as the native video model whenever it is installed — LTX runs on any supported GPU, including AMD boards where Wan 2.2 (CUDA-only) cannot. Set `CONTENT_ENGINE_PREFERRED_VIDEO_MODEL=wan22` to force Wan 2.2 on an NVIDIA PC. The alternative DirectML profile selects adapter 1 (RTX 3090 Ti on this PC), compact DreamShaper keyframes and the LTX 2B workflow. The adapter number is machine-specific; use the installer on another PC.
-- (If you built locally) Portable: `release\ContentEngine-3.7.5.exe`
-- (If you built locally) Installer: `release\ContentEngine-Setup-3.7.5.exe`
+- (If you built locally) Portable: `release\ContentEngine-3.8.0.exe`
+- (If you built locally) Installer: `release\ContentEngine-Setup-3.8.0.exe`
 
 Node.js, Python, Pillow, NumPy, and FFmpeg do not need to be installed separately. Python 3.12, Pillow, NumPy, and FFmpeg are bundled. Projects and media are stored in Content Engine’s own Windows application-data workspace, and downloads use a native save dialog. ComfyUI, Piper, generative checkpoints, video models, and voice models are separate optional installations and are not bundled.
 
@@ -38,7 +38,7 @@ Two ways to move Content Engine onto a second computer:
 npm run desktop:dist
 ```
 
-That produces `release\ContentEngine-Setup-3.7.5.exe` (installer) and `release\ContentEngine-3.7.5.exe` (portable) — a single Windows file that **bundles the Python runtime, Pillow, NumPy, FFmpeg, workflows, and the LTX extension**. Copy either one to the target PC and run it; nothing else needs installing (no Node, no Python). This is the same mechanism described at the top of this document.
+That produces `release\ContentEngine-Setup-3.8.0.exe` (installer) and `release\ContentEngine-3.8.0.exe` (portable) — a single Windows file that **bundles the Python runtime, Pillow, NumPy, FFmpeg, workflows, and the LTX extension**. Copy either one to the target PC and run it; nothing else needs installing (no Node, no Python). This is the same mechanism described at the top of this document.
 
 **Option B — clone this repository on the target PC.** Requires manual provisioning first: Node.js 22+, `npm install`, Python 3.12 at `.runtime\python` (with Pillow + NumPy), and FFmpeg via `imageio-ffmpeg` into `.deps` (see `tests/README.md` and the `ci.yml` workflow for the exact recipe). Then `npm run dev` or `npm run desktop`.
 
