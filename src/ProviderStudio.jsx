@@ -2,6 +2,28 @@ import { useEffect, useState } from 'react';
 import { Check, FolderOpen, LoaderCircle, Save, ShieldCheck } from 'lucide-react';
 import ManagedServiceCard from './ManagedServiceCard';
 
+// Keep in sync with the mirrored copy in server/content-engine.mjs (kept inline here rather than
+// a shared module to avoid over-engineering a cross-bundle dependency for one sanity check).
+// A real single folder path can only ever contain ONE drive-root token ("X:\") at the very start
+// and never CLI-style "--flag" tokens; anything else (e.g. a whole command line accidentally
+// pasted into one field) is not a real folder and has caused a real ENOENT/mkdir install crash.
+function looksLikeSingleFolderPath(value) {
+  const text = String(value ?? '');
+  if (!text.trim() || text.length > 320) return false;
+  if (/[\r\n\0\t]/.test(text)) return false;
+  let roots = 0;
+  let firstRootAtStart = false;
+  const pattern = /[A-Za-z]:[\\/]/g;
+  let match;
+  while ((match = pattern.exec(text)) !== null) {
+    roots += 1;
+    if (roots === 1 && match.index === 0) firstRootAtStart = true;
+  }
+  if (roots > 1) return false;
+  if (roots === 1 && !firstRootAtStart) return false;
+  return !/\s--/.test(text);
+}
+
 export default function ProviderStudio({ onSaved }) {
   const [settings, setSettings] = useState({});
   const [configured, setConfigured] = useState({});
@@ -313,7 +335,7 @@ export default function ProviderStudio({ onSaved }) {
               <small>This requires internet and several GB of downloads and disk space. No administrator access, NVIDIA drivers, or NVML changes are needed. ComfyUI and model licenses apply; you are responsible for model and output usage rights.</small>
             </div>
             <label>Local compute<select disabled={anyInstallerActive} value={settings.CONTENT_ENGINE_COMFY_DEVICE || 'directml'} onChange={(event) => update('CONTENT_ENGINE_COMFY_DEVICE', event.target.value)}><option value="directml">DirectML · GPU (default)</option><option value="cpu">CPU · compatibility fallback</option></select></label>
-            <label>Local installation folder<input disabled={anyInstallerActive} value={settings.CONTENT_ENGINE_LOCAL_SERVICES_ROOT || ''} onChange={(event) => update('CONTENT_ENGINE_LOCAL_SERVICES_ROOT', event.target.value)} placeholder="Optional path to your local-services folder" /><small>Use a folder containing ComfyUI-DirectML / comfyui-directml-venv, or ComfyUI / comfyui-venv. Save after changing this path.</small></label>
+            <label>Local installation folder<input disabled={anyInstallerActive} value={settings.CONTENT_ENGINE_LOCAL_SERVICES_ROOT || ''} onChange={(event) => update('CONTENT_ENGINE_LOCAL_SERVICES_ROOT', event.target.value)} placeholder="Optional path to your local-services folder" /><small>Use a folder containing ComfyUI-DirectML / comfyui-directml-venv, or ComfyUI / comfyui-venv. Save after changing this path.</small>{settings.CONTENT_ENGINE_LOCAL_SERVICES_ROOT && !looksLikeSingleFolderPath(settings.CONTENT_ENGINE_LOCAL_SERVICES_ROOT) ? <small style={{ color: '#f0a0a0' }}>This does not look like a single real folder path — clear it or pick a real folder above before saving.</small> : null}</label>
             <div className="local-runtime-actions"><button className="secondary-button" disabled={!folderPickerAvailable || anyInstallerActive} onClick={chooseLocalServicesFolder}><FolderOpen size={14} />Choose folder…</button>{!folderPickerAvailable && <small>Folder picker available in the desktop app; type or paste a path here instead.</small>}</div>
             <div className="local-runtime-status local-install-location"><strong>Models and services currently install to:</strong><span>{resolvedLocalServicesRoot || '…'}</span>{videoModelInstallNote ? <span>Video models install next to the detected ComfyUI runtime in {videoModelInstallNote}, not the folder above.</span> : null}</div>
             <div className={`local-runtime-status ${localComfy?.running ? 'running' : ''}`}><strong>{localComfy?.starting ? 'Starting ComfyUI…' : localComfy?.running ? localComfy.external ? 'External ComfyUI detected' : `ComfyUI running · ${localComfy.runningBackend === 'cuda' ? 'NVIDIA CUDA · Wan' : localComfy.runningBackend === 'directml' ? 'DirectML GPU' : 'CPU'}` : 'Local ComfyUI stopped'}</strong><span>{localComfy?.external ? 'The external service controls its own compute device.' : `DirectML: ${localComfy?.installations?.directml?.available ? 'installed' : 'not found'} · CPU: ${localComfy?.installations?.cpu?.available ? 'installed' : 'not found'}`}</span></div>

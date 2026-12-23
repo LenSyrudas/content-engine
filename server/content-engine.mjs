@@ -44,6 +44,31 @@ function isLoopbackUrl(value) {
   }
 }
 
+// Real path-shape sanity check for folder-path settings like CONTENT_ENGINE_LOCAL_SERVICES_ROOT.
+// A real single folder path (Windows, UNC, or POSIX-style) can only ever contain ONE drive-root
+// token ("X:\") at the very start, and never CLI-style "--flag" tokens. Everything else observed
+// in the wild (multiple "C:\..." roots mashed together with "--flag value" argument text, e.g. a
+// whole command line accidentally pasted/program-mangled into one setting) is not a real folder
+// and once caused a real ENOENT/mkdir crash deep in model installation. Keep this in sync with
+// the mirrored copy in src/ProviderStudio.jsx (kept inline there rather than a shared module to
+// avoid over-engineering a cross-bundle dependency just for one small sanity check).
+function looksLikeSingleFolderPath(value) {
+  const text = String(value ?? '');
+  if (!text.trim() || text.length > 320) return false;
+  if (/[\r\n\0\t]/.test(text)) return false;
+  let roots = 0;
+  let firstRootAtStart = false;
+  const pattern = /[A-Za-z]:[\\/]/g;
+  let match;
+  while ((match = pattern.exec(text)) !== null) {
+    roots += 1;
+    if (roots === 1 && match.index === 0) firstRootAtStart = true;
+  }
+  if (roots > 1) return false;
+  if (roots === 1 && !firstRootAtStart) return false;
+  return !/\s--/.test(text);
+}
+
 function parseEnvironment(text) {
   const values = {};
   for (const line of text.split(/\r?\n/)) {
@@ -60,6 +85,14 @@ async function loadProviderConfiguration(engineRoot, dataRoot) {
     try {
       const values = parseEnvironment(await readFile(configuration, 'utf8'));
       for (const [key, value] of Object.entries(values)) {
+        // Defensive path-shape guard: a folder-path setting can only be one real directory, never
+        // a mush of multiple drive-roots or a command line pasted in by mistake (that has already
+        // caused a real ENOENT/mkdir failure deep in model installation once). Ignoring a bad
+        // value here and re-resolving to the true default is better than crashing an install later.
+        if (key === 'CONTENT_ENGINE_LOCAL_SERVICES_ROOT' && typeof value === 'string' && value.trim() !== '' && !looksLikeSingleFolderPath(value)) {
+          console.warn(`Ignoring ${key} from ${configuration}: value is not a single real folder path. Falling back to the default install location.`);
+          continue;
+        }
         // Workspace settings take precedence, including an intentionally cleared key.
         if (index === 1 || !(key in process.env)) process.env[key] = value;
       }
@@ -880,6 +913,7 @@ export async function registerContentEngine(app, context) {
         const value = String(settings[key] ?? '').trim();
         if (value.length > 500 || /[\r\n]/.test(value)) throw new Error(`Invalid provider setting: ${key}.`);
         if (key.endsWith('_BASE_URL') && value && !isLoopbackUrl(value)) throw new Error('Local service endpoints must use a loopback address such as http://127.0.0.1:8188. Cloud or remote AI services are never contacted.');
+        if (key === 'CONTENT_ENGINE_LOCAL_SERVICES_ROOT' && value && !looksLikeSingleFolderPath(value)) throw new Error('The local installation folder must be a single real folder path, not a command line or multiple paths mashed together.');
         if (key === 'CONTENT_ENGINE_COMFY_DEVICE' && !['directml', 'cpu'].includes(value)) throw new Error('Local ComfyUI compute must be DirectML or CPU.');
         next[key] = value;
       }
