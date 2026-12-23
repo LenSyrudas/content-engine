@@ -204,6 +204,70 @@ export const VIDEO_MODELS = {
   },
 };
 
+// Proactive LTX-2.5 gate detection: answers "has the one-time HuggingFace 'Agree and Access'
+// click-through actually been completed yet?" BEFORE anyone commits to a multi-GB download.
+// The probe is a HEAD request against the SMALLEST file in the LTX_MODELS.ltx25 registry entry
+// (the ~348 MiB audio VAE — its URL comes from the live registry, never a copied literal), so
+// only response headers are read and no model bytes can move even by accident. A server that
+// rejects HEAD outright (405/501) falls back to a single-byte ranged GET (bytes=0-0) whose
+// body is cancelled immediately, bounding the worst case at one byte. redirect: 'manual' keeps
+// the probe off the CDN entirely and means the Authorization header (attached exactly like
+// download() does: one header, huggingface.co only, never logged or returned) cannot leave
+// huggingface.co by construction — a 3xx answer IS the "access granted" signal. Ordinary
+// conditions never throw: a truthful status object is always returned so the UI can say
+// "couldn't verify right now" instead of crashing or guessing.
+export async function checkLtx25HuggingFaceAccess({ timeoutMs = 15000 } = {}) {
+  const checkedAt = new Date().toISOString();
+  const report = (status, needsBrowserConsent, needsToken, message) => ({ status, needsBrowserConsent, needsToken, message, checkedAt });
+  try {
+    const probe = (LTX_MODELS.ltx25?.downloads || []).reduce((smallest, item) =>
+      smallest == null || (item.bytes ?? Infinity) < (smallest.bytes ?? Infinity) ? item : smallest, null);
+    if (!probe?.url) return report('unknown', false, false, 'LTX-2.5 HuggingFace access could not be determined: no download file is registered for LTX-2.5.');
+    const token = huggingFaceToken();
+    const trustedHost = new URL(probe.url).hostname.toLowerCase() === HF_HOST;
+    const headers = { 'User-Agent': 'ContentEngine-LTXInstaller/1.0' };
+    if (token && trustedHost) headers.Authorization = `Bearer ${token}`;
+    const options = { method: 'HEAD', headers, redirect: 'manual', signal: AbortSignal.timeout(timeoutMs) };
+    let response;
+    try {
+      response = await fetch(probe.url, options);
+      if (response.status === 405 || response.status === 501) {
+        try { await response.body?.cancel(); } catch { /* Only the response headers are needed. */ }
+        response = await fetch(probe.url, { ...options, method: 'GET', headers: { ...headers, Range: 'bytes=0-0' } });
+      }
+    } catch (error) {
+      return report('unreachable', false, false, `HuggingFace could not be reached to verify LTX-2.5 access (${error?.message || error}), so whether the "Agree and Access" step is complete is unknown right now. Re-check when this machine is back online.`);
+    }
+    try { await response.body?.cancel(); } catch { /* Only the response headers are needed. */ }
+    const repository = gatedRepositoryFor(probe.url) || huggingFaceRepository(probe.url) || 'Lightricks/LTX-2.5';
+    const remediation = `Open https://huggingface.co/${repository} while logged in and click "Agree and Access" (one-time license acceptance), ` +
+      `then create an access token at https://huggingface.co/settings/tokens (read access is enough), ` +
+      `set HF_TOKEN=hf_… in the environment (HUGGING_FACE_HUB_TOKEN also works), and re-check.`;
+    const gatedCode = response.headers.get('x-error-code') === 'GatedRepo';
+    if (response.status === 401 || response.status === 403 || gatedCode) {
+      // Both manual steps are genuinely outstanding in either case: with no token the user
+      // still needs the token AND the click; with a refused token the "Agree and Access" click
+      // from the account that owns that token (or a different token) is still missing. So both
+      // flags stay true and the message names the distinguishing detail. The token value is
+      // never echoed — it stays in this request header out of state, logs and messages.
+      return token
+        ? report('gated', true, true, `A HuggingFace token is configured, but HuggingFace still refused access to ${repository}` +
+          ` (${gatedCode ? '401 GatedRepo' : `HTTP ${response.status}`}): the "Agree and Access" click may not have been completed` +
+          ` with the account that owns this token, or the token belongs to a different account. ${remediation}`)
+        : report(gatedCode ? 'gated' : 'no-access-token', true, true, `${repository} requires a HuggingFace license acceptance and an access token, and neither is available here` +
+          ` (${gatedCode ? '401 GatedRepo' : `HTTP ${response.status}`}). ${remediation}`);
+    }
+    // 200/206 (the fetch layer served the request itself), or the 3xx that redirect: 'manual'
+    // hands back untouched, all mean the file resolves for this request: access is granted.
+    if (response.ok || [302, 303, 307, 308].includes(response.status)) {
+      return report('accessible', false, false, `HuggingFace access to ${repository} is granted: the LTX-2.5 files resolve for this machine, so installation can download them.`);
+    }
+    return report('unknown', false, false, `LTX-2.5 HuggingFace access could not be determined: HuggingFace answered HTTP ${response.status} for ${probe.name}. Re-check in a moment.`);
+  } catch (error) {
+    return report('unknown', false, false, `LTX-2.5 HuggingFace access could not be determined (${error?.message || error}). Re-check in a moment.`);
+  }
+}
+
 const COORDINATE_ORIGINAL = `        latent_sample_coords = torch.meshgrid(
             torch.arange(0, latent_num_frames, self._patch_size[0], device=device),
             torch.arange(0, latent_height, self._patch_size[1], device=device),

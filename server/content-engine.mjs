@@ -7,7 +7,7 @@ import path from 'node:path';
 import { loadStudioSelection } from './studio.mjs';
 import { createLocalComfyManager } from './local-comfy.mjs';
 import { createLocalComfyInstaller } from './local-comfy-installer.mjs';
-import { createLocalVideoInstaller, LTX_MODEL_LABEL, workflowGuidance } from './local-video-installer.mjs';
+import { checkLtx25HuggingFaceAccess, createLocalVideoInstaller, LTX_MODEL_LABEL, workflowGuidance } from './local-video-installer.mjs';
 import { createLocalOllamaInstaller, createLocalOllamaManager, OLLAMA_ENDPOINT, OLLAMA_MODEL, OLLAMA_ORIGIN } from './local-ollama.mjs';
 import { createLocalKokoroInstaller, createLocalKokoroManager, KOKORO_ORIGIN } from './local-kokoro.mjs';
 import { createOperations, sanitizeOperationalValue } from './operations.mjs';
@@ -634,6 +634,32 @@ export async function registerContentEngine(app, context) {
     return 'auto';
   }
 
+  // LTX-2.5's HuggingFace gate can only be verified by asking HuggingFace, and engineStatus()
+  // (with providerConfiguration()) is polled by the UI — so the probe never runs inside a
+  // request. The last result is cached for a short cooldown; when it goes stale the re-check
+  // runs in the background through runSafely and the (slightly old but truthful) cached
+  // result is served meanwhile. Before the first probe lands, an explicit "checking" record
+  // (checkedAt: null) is returned instead of claiming access either way. The re-check button
+  // routes through POST /api/content-engine/ltx25-access to force an immediate fresh probe.
+  const LTX25_ACCESS_COOLDOWN_MS = 60000;
+  let ltx25AccessCheck = null;
+  let ltx25AccessPending = false;
+  async function refreshLtx25Access() {
+    ltx25AccessCheck = { result: await checkLtx25HuggingFaceAccess(), fetchedAt: Date.now() };
+    return ltx25AccessCheck.result;
+  }
+  function ltx25AccessStatus() {
+    const cached = ltx25AccessCheck;
+    if (cached && Date.now() - cached.fetchedAt < LTX25_ACCESS_COOLDOWN_MS) return cached.result;
+    if (!ltx25AccessPending) {
+      ltx25AccessPending = true;
+      runSafely(async () => {
+        try { await refreshLtx25Access(); } finally { ltx25AccessPending = false; }
+      }, { phase: 'ltx25-access-check' });
+    }
+    return cached?.result || { status: 'unknown', needsBrowserConsent: false, needsToken: false, message: 'Checking LTX-2.5 HuggingFace access…', checkedAt: null };
+  }
+
   function engineStatus() {
     const comfyImage = comfyImageConfigured();
     const comfyVideo = comfyVideoConfigured();
@@ -657,6 +683,10 @@ export async function registerContentEngine(app, context) {
       comfyVideoConfigured: comfyVideo,
       savedVideoWorkflow: Boolean(process.env.CONTENT_ENGINE_COMFY_VIDEO_WORKFLOW),
       localVideoModels,
+      // Live HuggingFace gate state for the LTX-2.5 model files (top-level beside the model
+      // table: it is a property of the gated Lightricks/LTX-2.5 repository, not of one install
+      // entry, and the installer's state() stays a pure filesystem view).
+      ltx25Access: ltx25AccessStatus(),
       videoProvider: comfyVideo ? 'ComfyUI' : null,
       videoModel: comfyVideo
         ? ({ wan22: localVideoModels.wan22?.label, ltx13b: localVideoModels.ltx13b?.label, ltx23: localVideoModels.ltx23?.label, ltx25: localVideoModels.ltx25?.label }[preferredVideoModel] || LTX_MODEL_LABEL)
@@ -789,6 +819,15 @@ export async function registerContentEngine(app, context) {
     });
     app.delete(`/api/content-engine/${kind}/install`, (_req, res) => res.json(installer.cancel()));
   }
+  // Forces an immediate LTX-2.5 gate re-check (the model install status path only serves the
+  // cached probe): this is what the AI provider setup "Re-check HuggingFace access" button
+  // calls after a browser "Agree and Access" click so no app reload is needed. The probe is
+  // a bounded headers-only request, the token is never echoed into the response, and a status
+  // object is always returned (checkLtx25HuggingFaceAccess never throws).
+  app.post('/api/content-engine/ltx25-access', async (_req, res) => {
+    try { res.json(await refreshLtx25Access()); }
+    catch (error) { res.status(503).json({ error: error.message }); }
+  });
   app.post('/api/content-engine/local-comfy/start', async (req, res) => {
     try {
       if (anyInstallerActive()) return res.status(409).json({ error: 'Wait for the active local AI installer to finish or cancel it first.' });

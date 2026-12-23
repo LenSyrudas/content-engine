@@ -15,7 +15,7 @@
     "desktop:pack": "npm run build && node desktop/build.mjs dir",
     "desktop:dist": "npm run build && node desktop/build.mjs all",
     "test": "npm run test:node && npm run test:python",
-    "test:node": "node tests/autopilot_controls.mjs && node tests/managed_free_services.mjs && node tests/content_engine_integration.mjs && node tests/autonomous_workflow.mjs && node tests/review_workflow.mjs && node tests/studio_assets.mjs && node tests/reliability_workflow.mjs && node tests/delivery_workflow.mjs && node tests/custom_duration.mjs && node tests/editorial_retiming.mjs && node tests/ai_content_workflow.mjs && node tests/local_ai_workflow.mjs && node tests/free_local_provider_workflow.mjs && node --test tests/vram_profile.test.mjs",
+    "test:node": "node tests/autopilot_controls.mjs && node tests/managed_free_services.mjs && node tests/content_engine_integration.mjs && node tests/autonomous_workflow.mjs && node tests/review_workflow.mjs && node tests/studio_assets.mjs && node tests/reliability_workflow.mjs && node tests/delivery_workflow.mjs && node tests/custom_duration.mjs && node tests/editorial_retiming.mjs && node tests/ai_content_workflow.mjs && node tests/local_ai_workflow.mjs && node tests/free_local_provider_workflow.mjs && node --test tests/vram_profile.test.mjs && node --test tests/ltx23_registry.test.mjs && node --test tests/ltx25_registry.test.mjs",
     "test:python": ".runtime\\python\\python.exe -m unittest discover -s tests -p \"test_*.py\""
   },
   "dependencies": {

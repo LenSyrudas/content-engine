@@ -20,6 +20,8 @@ export default function ProviderStudio({ onSaved }) {
   const [localKokoroInstall, setLocalKokoroInstall] = useState(null);
   const [resolvedLocalServicesRoot, setResolvedLocalServicesRoot] = useState('');
   const [videoModelInstallNote, setVideoModelInstallNote] = useState('');
+  const [ltx25Access, setLtx25Access] = useState(null);
+  const [accessBusy, setAccessBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
 
@@ -34,6 +36,9 @@ export default function ProviderStudio({ onSaved }) {
     setLocalOllamaInstall(data.localOllamaInstall);
     setLocalKokoro(data.localKokoro);
     setLocalKokoroInstall(data.localKokoroInstall);
+    // The engine read surface reports the live LTX-2.5 HuggingFace gate probe (checkedAt is
+    // null until the first background check has landed).
+    setLtx25Access(data.engine?.ltx25Access || null);
     setResolvedLocalServicesRoot(data.resolvedLocalServicesRoot || '');
     // The video installer places models next to an already-detected DirectML runtime even
     // when that differs from the resolved local-services folder (development machines with
@@ -210,6 +215,21 @@ export default function ProviderStudio({ onSaved }) {
     }
   }
 
+  async function recheckLtx25Access() {
+    setAccessBusy(true);
+    setError('');
+    try {
+      const response = await fetch('/api/content-engine/ltx25-access', { method: 'POST' });
+      const access = await response.json();
+      if (!response.ok) throw new Error(access.error || 'LTX-2.5 HuggingFace access could not be re-checked.');
+      setLtx25Access(access);
+    } catch (caught) {
+      setError(caught.message);
+    } finally {
+      setAccessBusy(false);
+    }
+  }
+
   async function installManagedService(kind) {
     setError('');
     setMessage('');
@@ -311,6 +331,19 @@ export default function ProviderStudio({ onSaved }) {
             <label>Model to install<select disabled={anyInstallerActive} value={selectedVideoModel} onChange={(event) => setSelectedVideoModel(event.target.value)}>
               {Object.entries(localVideoInstall?.models || {}).map(([id, model]) => <option value={id} key={id}>{model.label}{model.installed ? ' · installed' : ''}</option>)}
             </select><small>{selectedVideoModel === 'wan22' ? 'NVIDIA GPU required. 21.2 GiB for the model, UMT5 and VAE plus isolated CUDA packages. Allow 50 GiB free including the cache.' : selectedVideoModel === 'ltx13b' ? 'About 23.8 GiB including the shared T5 encoder. FP8 storage and FP32 compute.' : selectedVideoModel === 'ltx23' ? 'About 65.7 GiB (22B model + full Gemma-3 12B text-encoder snapshot). LTX-2.3 checkpoint downloads anonymously; the Gemma-3 encoder is a gated HuggingFace repo requiring an HF_TOKEN after a one-time "Agree and Access" click.' : selectedVideoModel === 'ltx25' ? 'About 36.0 GiB (22B INT8 model + INT8 Gemma-4 encoder + conv VAEs). Gated HuggingFace repo requires an HF_TOKEN after a one-time "Agree and Access" click.' : 'About 15.0 GiB including the T5 encoder.'}</small></label>
+            {selectedVideoModel === 'ltx25' && (
+              // Honest live gate state: "Confirmed" only when HuggingFace itself answered
+              // accessible, "Not granted yet" while the "Agree and Access"/HF_TOKEN steps are
+              // outstanding, and "Couldn't verify right now" whenever the probe could not see
+              // an answer (the message field says exactly why). checkedAt is null until the
+              // first background probe has landed, so that window honestly reads "Checking…".
+              <div className={`local-runtime-status ltx25-access ${ltx25Access?.status === 'accessible' ? 'running' : ''}`}>
+                <strong>LTX-2.5 HuggingFace access: {!ltx25Access?.checkedAt ? 'Checking…' : ltx25Access.status === 'accessible' ? 'Confirmed' : ['gated', 'no-access-token'].includes(ltx25Access.status) ? 'Not granted yet' : 'Couldn’t verify right now'}</strong>
+                <span>{ltx25Access?.message || 'Probing HuggingFace for the Lightricks/LTX-2.5 license gate…'}</span>
+                {(ltx25Access?.needsBrowserConsent || ltx25Access?.needsToken) && <a href="https://huggingface.co/Lightricks/LTX-2.5" target="_blank" rel="noreferrer">Open Lightricks/LTX-2.5 on HuggingFace to accept the license</a>}
+                <div className="local-runtime-actions"><button className="secondary-button" disabled={accessBusy || anyInstallerActive} onClick={recheckLtx25Access}>{accessBusy ? <LoaderCircle className="spin" size={15} /> : null}{accessBusy ? 'Checking…' : 'Re-check HuggingFace access'}</button></div>
+              </div>
+            )}
             <div className="local-installer-heading"><div><strong>{localVideoInstall?.models?.[selectedVideoModel]?.label || 'LTX Video'}</strong><span>{localVideoInstall?.stage || 'Not installed'}</span></div><span>{localVideoInstall?.percent || 0}%</span></div>
             <progress max="100" value={localVideoInstall?.percent || 0} aria-label="AI video installation progress" />
             <p>{localVideoInstall?.message || 'Install the verified LTX checkpoint and T5 text encoder into your existing DirectML runtime.'}</p>
