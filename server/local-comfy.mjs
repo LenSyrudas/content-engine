@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import net from 'node:net';
 import { cp, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { applyDirectml13bPatch, applyLtxCoordinatePatch } from './local-video-installer.mjs';
+import { applyDirectml13bPatch, applyLtxCoordinatePatch, directml13bPatchNeeded, ltxCoordinatePatchNeeded } from './local-video-installer.mjs';
 
 const BACKENDS = new Set(['directml', 'cpu']);
 const ENDPOINT = 'http://127.0.0.1:8188';
@@ -237,14 +237,18 @@ export function createLocalComfyManager({ engineRoot, dataRoot }) {
   // external runtime is left untouched and simply reported as-is.
   async function repairLtxCompatibility() {
     const initial = await checkLtxCompatibility();
-    if (initial.registered) return initial;
-    if (!(await endpointReady())) return initial;
     const backend = selectedBackend();
-    if (!installations[backend]?.available) return initial;
+    const installation = installations[backend];
+    const current = installation?.available ? layout(backend, installation.root) : null;
+    const patchesNeeded = Boolean(current) && backend === 'directml'
+      && (await ltxCoordinatePatchNeeded(current.comfyRoot));
+    if (initial.registered && !patchesNeeded) return initial;
+    if (!(await endpointReady())) return initial;
+    if (!current) return initial;
     if (managed && child) {
       await stop();
     } else if (!(await stopOrphanedManagedComfy())) {
-      return initial;
+      return initial; // Genuine external runtime: never killed or modified.
     }
     try {
       await start(backend, 'auto', { ensureLtx: true });
@@ -335,35 +339,51 @@ export function createLocalComfyManager({ engineRoot, dataRoot }) {
     // The manual Start button passes ensureLtx so the managed runtime is repaired/installed with
     // our extension even though 'auto' cannot know whether an LTX production will follow.
     const verifyLtx = ltxCompatibilityRequired || (!wan && options.ensureLtx === true);
+    const installation = installations[backend];
+    const current = installation?.available ? layout(backend, installation.root) : null;
+    // An already-running managed ComfyUI keeps whatever modules it imported at startup. If this
+    // installation's DirectML compatibility patches are still missing on disk (an older app
+    // version provisioned it, or it was adopted before a patch existed), the running process
+    // cannot pick them up until relaunched. Detect that before deciding to reuse the endpoint.
+    const patchesNeedRestart = Boolean(current) && !wan && backend === 'directml' && (
+      await ltxCoordinatePatchNeeded(current.comfyRoot)
+      || (videoProfile === 'ltx13b' && await directml13bPatchNeeded(current.comfyRoot))
+    );
     if (running && runningBackend === backend && runningVideoProfile === videoProfile) {
-      if (!verifyLtx) return state();
-      // A ComfyUI started earlier without this requirement (an older build, or a runtime that
-      // booted before the extension existed) or an adopted endpoint may be missing our
-      // extension. Verify before reusing it; otherwise stop only our own managed runtime and
-      // relaunch below, which syncs it first.
-      const report = await checkLtxCompatibility();
-      if (report.registered) return state();
-      if (managed && child) {
-        await stop();
-      } else {
-        const reclaimed = await stopOrphanedManagedComfy();
-        if (!reclaimed) {
-          if (ltxCompatibilityRequired) throw new Error(`${report.message} Startup log: ${report.logTail.slice(-2000)}`);
-          return state(); // A genuine external endpoint is never killed; report it untouched.
-        }
-        if (running) await stop();
-      }
-    } else if (child || running) {
-      await stop();
-    }
-    if (await endpointReady()) {
-      let reclaimed = false;
+      let proceed = patchesNeedRestart && managed && child;
       if (verifyLtx) {
+        // A ComfyUI started earlier without this requirement (an older build, or a runtime that
+        // booted before the extension existed) or an adopted endpoint may be missing our
+        // extension. Verify before reusing it; otherwise stop only our own managed runtime and
+        // relaunch below, which syncs it first.
         const report = await checkLtxCompatibility();
         if (!report.registered) {
-          reclaimed = await stopOrphanedManagedComfy();
-          if (!reclaimed && ltxCompatibilityRequired) throw new Error(`${report.message} Startup log: ${report.logTail.slice(-2000)}`);
+          if (managed && child) {
+            proceed = true;
+          } else {
+            const reclaimed = await stopOrphanedManagedComfy();
+            if (!reclaimed) {
+              if (ltxCompatibilityRequired) throw new Error(`${report.message} Startup log: ${report.logTail.slice(-2000)}`);
+              return state(); // A genuine external endpoint is never killed; report it untouched.
+            }
+            if (running) await stop();
+            proceed = true;
+          }
         }
+      }
+      if (!proceed) return state();
+    }
+    if (child || running) await stop();
+    if (await endpointReady()) {
+      let reclaimed = false;
+      let missingReport = null;
+      if (verifyLtx) {
+        const report = await checkLtxCompatibility();
+        if (!report.registered) missingReport = report;
+      }
+      if (missingReport || patchesNeedRestart) {
+        reclaimed = await stopOrphanedManagedComfy();
+        if (!reclaimed && missingReport && ltxCompatibilityRequired) throw new Error(`${missingReport.message} Startup log: ${missingReport.logTail.slice(-2000)}`);
       }
       if (!reclaimed) {
         running = true;
@@ -377,11 +397,9 @@ export function createLocalComfyManager({ engineRoot, dataRoot }) {
       }
     }
 
-    const installation = installations[backend];
-    if (!installation?.available) {
+    if (!installation?.available || !current) {
       throw new Error(`${backend === 'directml' ? 'DirectML' : 'CPU'} ComfyUI is not installed in a recognized local-services folder. Install it there, set the local installation folder, or connect an external ComfyUI endpoint.`);
     }
-    const current = layout(backend, installation.root);
     // Every managed DirectML/CPU runtime we launch carries the bundled extension, so the manual
     // Start button and image-only productions leave ComfyUI ready for LTX instead of starting a
     // runtime that can never satisfy an LTX prompt until it is restarted. The requirement flag

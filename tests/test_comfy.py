@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
-from content_engine.comfy import ComfyUIClient
+from content_engine.comfy import ComfyUIClient, _comfy_status_error
 from content_engine.ffmpeg import FFmpeg
 from content_engine.models import ProductionSpec
 from content_engine.pipeline import ContentEngine
@@ -124,6 +124,28 @@ class ComfyClientTests(unittest.TestCase):
                 negative_prompt=negative_prompt, midpoint_reference=middle, midpoint_strength=1.0,
             )
         return result, checkpoint
+
+    def test_execution_error_keeps_exception_message_and_final_traceback_frames(self):
+        status = {
+            "status_str": "error",
+            "completed": False,
+            "messages": [
+                ["execution_start", {"prompt_id": "p"}],
+                ["execution_error", {
+                    "node_type": "SamplerCustom",
+                    "exception_type": "RuntimeError",
+                    "exception_message": "the dimesion of at::Tensor must be 4 or lower, but got 5\n",
+                    "traceback": [
+                        ' File ".../execution.py", line 496, in execute\n' + ("x" * 3000) + "\n",
+                        ' File ".../symmetric_patchifier.py", line 76, in get_latent_coords\n    grid = grid.repeat(batch_size, 1, 1, 1, 1)\n',
+                    ],
+                }],
+            ],
+        }
+        text = _comfy_status_error(status)
+        self.assertIn("RuntimeError in SamplerCustom: the dimesion of at::Tensor must be 4 or lower, but got 5", text)
+        self.assertIn('symmetric_patchifier.py", line 76', text)
+        self.assertLess(len(text), 2600)
 
     def test_wan_text_shot_uses_four_frame_stride_and_no_image(self):
         result, _ = self.generate(reference=False, video_model="wan22", duration=1.125)

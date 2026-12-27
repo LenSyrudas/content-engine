@@ -301,26 +301,54 @@ export async function applyLtxCoordinatePatch(comfyRoot, log = () => {}) {
   return 'patched';
 }
 
+const DIRECTML13B_CAST_ANCHOR = 'def cast_to(weight, dtype=None, device=None, non_blocking=False, copy=False, stream=None):\n';
+const DIRECTML13B_CAST_PATCH = '    if directml_enabled and weight.dtype in FLOAT8_TYPES and dtype is not None and weight.dtype != dtype and device is not None and weight.device != device:\n        weight = weight.to(dtype=dtype)\n';
+const DIRECTML13B_LOAD_ANCHOR = '        self.model_use_more_vram(use_more_vram, force_patch_weights=force_patch_weights)\n        real_model = self.model.model';
+const DIRECTML13B_LOAD_PATCH = '        if directml_enabled and lowvram_model_memory > 0:\n            self.model.patch_model(self.device, lowvram_model_memory=lowvram_model_memory)\n        else:\n            self.model_use_more_vram(use_more_vram, force_patch_weights=force_patch_weights)\n        real_model = self.model.model';
+
+// Read-only checks used before deciding whether an already-running managed runtime must be
+// restarted to load repaired compatibility patches (a running process keeps the old modules).
+export async function ltxCoordinatePatchNeeded(comfyRoot) {
+  try {
+    const source = await readFile(path.join(comfyRoot, 'comfy', 'ldm', 'lightricks', 'symmetric_patchifier.py'), 'utf8');
+    const normalized = source.replace(/\r\n/g, '\n');
+    if (normalized.includes(COORDINATE_PATCHED)) return false;
+    if (!normalized.includes(COORDINATE_ORIGINAL)) return false; // Unrecognized build: never auto-repair/restart for it.
+    return normalized.replace(COORDINATE_ORIGINAL, COORDINATE_PATCHED).includes('return latent_coords.to(device)');
+  } catch {
+    return false;
+  }
+}
+
+export async function directml13bPatchNeeded(comfyRoot) {
+  try {
+    const source = await readFile(path.join(comfyRoot, 'comfy', 'model_management.py'), 'utf8');
+    const normalized = source.replace(/\r\n/g, '\n');
+    if (normalized.includes(DIRECTML13B_CAST_PATCH) && normalized.includes(DIRECTML13B_LOAD_PATCH)) return false;
+    if (!normalized.includes(DIRECTML13B_CAST_PATCH) && normalized.split(DIRECTML13B_CAST_ANCHOR).length !== 2) return false;
+    if (!normalized.includes(DIRECTML13B_LOAD_PATCH) && normalized.split(DIRECTML13B_LOAD_ANCHOR).length !== 2) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function applyDirectml13bPatch(comfyRoot, log = () => {}) {
   const target = path.join(comfyRoot, 'comfy', 'model_management.py');
   let source;
   try { source = await readFile(target, 'utf8'); } catch { return 'missing'; }
   const newline = source.includes('\r\n') ? '\r\n' : '\n';
   const normalized = source.replace(/\r\n/g, '\n');
-  const castAnchor = 'def cast_to(weight, dtype=None, device=None, non_blocking=False, copy=False, stream=None):\n';
-  const castPatch = '    if directml_enabled and weight.dtype in FLOAT8_TYPES and dtype is not None and weight.dtype != dtype and device is not None and weight.device != device:\n        weight = weight.to(dtype=dtype)\n';
-  const loadAnchor = '        self.model_use_more_vram(use_more_vram, force_patch_weights=force_patch_weights)\n        real_model = self.model.model';
-  const loadPatch = '        if directml_enabled and lowvram_model_memory > 0:\n            self.model.patch_model(self.device, lowvram_model_memory=lowvram_model_memory)\n        else:\n            self.model_use_more_vram(use_more_vram, force_patch_weights=force_patch_weights)\n        real_model = self.model.model';
   let patched = normalized;
   let applied = false;
-  if (!patched.includes(castPatch)) {
-    if (patched.split(castAnchor).length !== 2) return 'unrecognized';
-    patched = patched.replace(castAnchor, castAnchor + castPatch);
+  if (!patched.includes(DIRECTML13B_CAST_PATCH)) {
+    if (patched.split(DIRECTML13B_CAST_ANCHOR).length !== 2) return 'unrecognized';
+    patched = patched.replace(DIRECTML13B_CAST_ANCHOR, DIRECTML13B_CAST_ANCHOR + DIRECTML13B_CAST_PATCH);
     applied = true;
   }
-  if (!patched.includes(loadPatch)) {
-    if (patched.split(loadAnchor).length !== 2) return 'unrecognized';
-    patched = patched.replace(loadAnchor, loadPatch);
+  if (!patched.includes(DIRECTML13B_LOAD_PATCH)) {
+    if (patched.split(DIRECTML13B_LOAD_ANCHOR).length !== 2) return 'unrecognized';
+    patched = patched.replace(DIRECTML13B_LOAD_ANCHOR, DIRECTML13B_LOAD_PATCH);
     applied = true;
   }
   if (!applied) return 'already-patched';

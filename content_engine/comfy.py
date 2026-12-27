@@ -17,6 +17,30 @@ class ComfyUIError(RuntimeError):
     """A local ComfyUI workflow could not complete."""
 
 
+def _comfy_status_error(status: dict[str, Any]) -> str:
+    """Render execution_error details (type, message and the failing traceback frames).
+
+    Raw status JSON was truncated at 1200 characters before the traceback's last frames, which
+    are exactly the lines naming the failing ComfyUI file/function. Keep the useful part first.
+    """
+    details: list[str] = []
+    for message in status.get("messages") or []:
+        if not isinstance(message, (list, tuple)) or len(message) < 2:
+            continue
+        kind, data = message[0], message[1]
+        if kind != "execution_error" or not isinstance(data, dict):
+            continue
+        exception_type = str(data.get("exception_type") or "Error")
+        exception_message = str(data.get("exception_message") or "").strip()
+        node = str(data.get("node_type") or data.get("node_id") or "")
+        traceback_text = "".join(str(line) for line in (data.get("traceback") or []))
+        header = f"{exception_type} in {node}: {exception_message}" if node else f"{exception_type}: {exception_message}"
+        details.append(f"{header}\n{traceback_text[-1800:]}".rstrip())
+    if details:
+        return "\n".join(details)
+    return json.dumps(status.get("messages", status))[:1200]
+
+
 class ComfyUIClient:
     """Generate picture content through a local ComfyUI API and reusable workflows."""
 
@@ -354,7 +378,7 @@ class ComfyUIClient:
                     if state == "error" or status.get("status_str") == "error":
                         if checkpoint:
                             checkpoint.unlink(missing_ok=True)
-                        raise ComfyUIError(f"ComfyUI workflow failed: {json.dumps(status.get('messages', status))[:1200]}")
+                        raise ComfyUIError(f"ComfyUI workflow failed: {_comfy_status_error(status)}")
                     for node_output in (record.get("outputs") or {}).values():
                         for kind in ("videos", "gifs", "images"):
                             for item in node_output.get(kind) or []:

@@ -117,7 +117,7 @@ test('an LTX start relaunches a managed ComfyUI that was started earlier without
       if (value === undefined) delete process.env[name];
       else process.env[name] = value;
     }
-    await rm(temporary, { recursive: true, force: true });
+    await rm(temporary, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   });
 
   await manager.initialize();
@@ -167,4 +167,32 @@ test('an LTX start relaunches a managed ComfyUI that was started earlier without
   const repaired = await manager.repairLtxCompatibility();
   assert.equal(repaired.registered, true, JSON.stringify(repaired));
   assert.equal(manager.state().managed, true, 'the repaired runtime should be our managed process');
+
+  // 4. A still-running managed runtime from an older app already has the extension registered (so
+  //    the node check passes) but lacks the DirectML 5D-coordinate patch on disk. A fresh manager
+  //    (equivalent to a new app launch) must reclaim and relaunch it so the repaired module loads.
+  await manager.stop();
+  await writeFile(patchifierPath, UNPATCHED_PATCHIFIER);
+  const legacy = spawn(venvPython, ['main.py'], { cwd: comfyRoot, env: { ...process.env }, stdio: 'ignore', windowsHide: true });
+  t.after(() => { if (legacy.exitCode === null) spawnSync('taskkill', ['/pid', String(legacy.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }); });
+  let legacyReady = false;
+  for (let attempt = 0; attempt < 100 && !legacyReady; attempt += 1) {
+    try { legacyReady = (await fetch('http://127.0.0.1:8188/system_stats')).ok; } catch { /* still starting */ }
+    if (!legacyReady) await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  assert.equal(legacyReady, true, 'the legacy fake ComfyUI did not start');
+  const fresh = createLocalComfyManager({ engineRoot: root, dataRoot: path.join(temporary, 'data') });
+  t.after(() => fresh.stop().catch(() => {}));
+  await fresh.initialize();
+  const relaunched = await fresh.start('directml', 'ltx2b');
+  assert.equal(relaunched.managed, true, 'an unpatched running managed runtime must be reclaimed and relaunched, not adopted');
+  assert.match(readFileSync(patchifierPath, 'utf8'), /coord_device = torch\.device\("cpu"\) if device\.type == "privateuseone" else device/);
+  assert.equal((await fresh.checkLtxCompatibility()).registered, true);
+
+  // Stop our own runtimes before the after-hook removes the temp directory (Windows locks the
+  // working directory of still-running processes and refuses rmdir with EBUSY).
+  await fresh.stop().catch(() => {});
+  for (const proc of [orphan, legacy]) {
+    if (proc.exitCode === null) spawnSync('taskkill', ['/pid', String(proc.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+  }
 });
