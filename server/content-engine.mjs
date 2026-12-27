@@ -982,6 +982,12 @@ export async function registerContentEngine(app, context) {
     try { res.json(await refreshLtx25Access()); }
     catch (error) { res.status(503).json({ error: error.message }); }
   });
+  // Read-only native-node registration check. This avoids requiring users to hand-run
+  // ComfyUI API/PowerShell diagnostics when our custom prompt nodes fail to register.
+  app.post('/api/content-engine/ltx-compatibility', async (_req, res) => {
+    try { res.json({ ...(await localComfy.checkLtxCompatibility()), localComfy: localComfy.state() }); }
+    catch (error) { res.status(503).json({ error: error.message, localComfy: localComfy.state() }); }
+  });
   app.post('/api/content-engine/local-comfy/start', async (req, res) => {
     try {
       if (anyInstallerActive()) return res.status(409).json({ error: 'Wait for the active local AI installer to finish or cancel it first.' });

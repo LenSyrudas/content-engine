@@ -1,4 +1,4 @@
-# Content Engine 3.9.0
+# Content Engine 3.9.1
 
 Content Engine is a standalone Windows desktop production suite for prompt-driven cinematic content. It is independent from PromptCut and Content Machine, with its own app identity, local workspace, API, and executables. Five specialist agents develop the brief, screenplay, shot design, sound direction, and production review.
 
@@ -15,14 +15,14 @@ Two ways to use Content Engine after setup:
 
 **Easiest — prebuilt download from [GitHub Releases](https://github.com/LenSyrudas/content-engine/releases):**
 
-- **`ContentEngine-3.9.0.exe` (portable, recommended)** — the actual application. Double-click it and it runs, nothing installs. This is what most people want.
-- **`ContentEngine-Setup-3.9.0.exe` (installer)** — this is an **installer, not the app**: double-clicking it opens a setup wizard (like any other Windows installer). Click through to install, then launch "Content Engine" from your Start Menu/Desktop shortcut. Don't expect the app to open just by double-clicking this file.
+- **`ContentEngine-3.9.1.exe` (portable, recommended)** — the actual application. Double-click it and it runs, nothing installs. This is what most people want.
+- **`ContentEngine-Setup-3.9.1.exe` (installer)** — this is an **installer, not the app**: double-clicking it opens a setup wizard (like any other Windows installer). Click through to install, then launch "Content Engine" from your Start Menu/Desktop shortcut. Don't expect the app to open just by double-clicking this file.
 
 Both bundle Python, Pillow/NumPy, FFmpeg, workflows, and the LTX extension — nothing else to install besides the install step above. SHA-256 checksums ship alongside each release. Windows will show an "Unknown Publisher" warning (click More info → Run anyway) since this build is unsigned (see below).
 
 - This project PC: double-click `Start Content Engine.cmd` to use the existing `.local-services` models. It prefers **LTX Video 2B** as the native video model whenever it is installed — LTX runs on any supported GPU, including AMD boards where Wan 2.2 (CUDA-only) cannot. Set `CONTENT_ENGINE_PREFERRED_VIDEO_MODEL=wan22` to force Wan 2.2 on an NVIDIA PC. The alternative DirectML profile selects adapter 1 (RTX 3090 Ti on this PC), compact DreamShaper keyframes and the LTX 2B workflow. The adapter number is machine-specific; use the installer on another PC.
-- (If you built locally) Portable: `release\ContentEngine-3.9.0.exe`
-- (If you built locally) Installer: `release\ContentEngine-Setup-3.9.0.exe`
+- (If you built locally) Portable: `release\ContentEngine-3.9.1.exe`
+- (If you built locally) Installer: `release\ContentEngine-Setup-3.9.1.exe`
 
 Node.js, Python, Pillow, NumPy, and FFmpeg do not need to be installed separately. Python 3.12, Pillow, NumPy, and FFmpeg are bundled. Projects and media are stored in Content Engine’s own Windows application-data workspace, and downloads use a native save dialog. ComfyUI, Piper, generative checkpoints, video models, and voice models are separate optional installations and are not bundled.
 
@@ -38,7 +38,7 @@ Two ways to move Content Engine onto a second computer:
 npm run desktop:dist
 ```
 
-That produces `release\ContentEngine-Setup-3.9.0.exe` (installer) and `release\ContentEngine-3.9.0.exe` (portable) — a single Windows file that **bundles the Python runtime, Pillow, NumPy, FFmpeg, workflows, and the LTX extension**. Copy either one to the target PC and run it; nothing else needs installing (no Node, no Python). This is the same mechanism described at the top of this document.
+That produces `release\ContentEngine-Setup-3.9.1.exe` (installer) and `release\ContentEngine-3.9.1.exe` (portable) — a single Windows file that **bundles the Python runtime, Pillow, NumPy, FFmpeg, workflows, and the LTX extension**. Copy either one to the target PC and run it; nothing else needs installing (no Node, no Python). This is the same mechanism described at the top of this document.
 
 **Option B — clone this repository on the target PC.** Requires manual provisioning first: Node.js 22+, `npm install`, Python 3.12 at `.runtime\python` (with Pillow + NumPy), and FFmpeg via `imageio-ffmpeg` into `.deps` (see `tests/README.md` and the `ci.yml` workflow for the exact recipe). Then `npm run dev` or `npm run desktop`.
 
@@ -164,6 +164,20 @@ The complete local stack is Ollama Qwen3 8B for writing, ComfyUI with DreamShape
 10. **Smooth shot seams** is disabled by default for new multi-shot ComfyUI productions, preserving clean cuts. Enabling it uses six-frame (0.25-second) dissolves while retaining the exact requested total runtime and synchronized audio; dissolves can create double-exposure ghosts and should be reviewed carefully. Existing saved projects and explicit dissolve settings remain supported. Every ComfyUI AI-video production also receives a downloadable `continuity-report.json`: it records per-shot motion, first/final-frame fingerprints, boundary differences, and the ratio to normal within-shot motion. A boundary ratio above 8.0 is marked **review**; zero-motion boundaries use an explicit review result instead of an infinite ratio. Dependency-free temporal screening also samples grayscale frames at 12 fps, estimates regional translations with NumPy FFT phase correlation, and reports median/p95 motion, confidence, regional disagreement, post-translation residuals, motion spikes, unreliable measurements, and abrupt cross-boundary direction or speed changes. Secondary center-region FFT peak ratios, center residuals, ambiguous-motion frames, and screening thresholds help flag competing motion that can accompany ghosting or unstable fine structures. Repetitive textures and intentional motion can produce the same signals. These are review signals, not proof of warping, identity failure, or provider failures; intentional cuts and low-confidence regions are identified where possible. **Pass**, **review**, **insufficient-data**, and **not-applicable** are screening outcomes. The report is included in production JSON, provenance, the Content Machine manifest, version snapshots, project backups, and delivery ZIPs. Pixel-difference and motion checks do not certify subject identity, temporal stability, geometry, or cinema quality.
 11. A custom video workflow exported in **API format** remains supported. Workflow fields can contain `{{prompt}}`, `{{negative_prompt}}`, `{{width}}`, `{{height}}`, `{{frames}}`, `{{fps}}`, `{{steps}}`, `{{seed}}`, `{{duration}}`, `{{filename_prefix}}`, `{{reference_image}}`, `{{reference_strength}}`, `{{subject_anchor_image}}`, and `{{subject_anchor_strength}}`. A field containing only a placeholder receives its typed value; embedded placeholders receive string substitution. Each reference placeholder receives ComfyUI’s uploaded image filename only when the graph uses it. Existing single-reference nodes and custom graphs remain supported.
 12. Save any custom settings and choose ComfyUI as the image or video provider in the brief if it is not already selected. The local default endpoint starts automatically for a production. Video prompt IDs are checkpointed for resumable polling. During generation, the desktop reports actual sampler steps from ComfyUI's execution events; if that channel is unavailable, it reports elapsed time and renderer responsiveness without inventing a percentage. `CONTENT_ENGINE_COMFY_TIMEOUT` defaults to 7200 seconds for the overall shot, and `CONTENT_ENGINE_COMFY_STALL_TIMEOUT` defaults to 1800 seconds without sampler or node events after execution begins. A stall or timeout preserves the prompt checkpoint for safe resume; it does not claim that a responsive but slow renderer has crashed. Generated outputs and preserved native clips are normalized and mastered locally at 24 fps.
+
+### ComfyUI HTTP 400 / `ContentEngineLTXVDecodeCPU does not exist`
+
+This is an **extension-registration problem**, not evidence of VRAM pressure or a failed model download. The LTX API workflow needs our `content_engine_ltx` custom nodes, which are distinct from the separately named `ComfyUI-LTXVideo` vendor pack.
+
+In **AI provider setup**:
+
+1. Select the intended compute backend and click **Start DirectML ComfyUI** (or start your external AMD ComfyUI yourself).
+2. Click **Check LTX compatibility**. The app checks the actual configured ComfyUI address and reports **Registered** or **Not registered / unreachable**, including the HTTP status and an actionable explanation. A returned empty object (`{}`) means the endpoint answers but the decoder node did not register; connection failure is reported separately from registration failure.
+3. Expand **ComfyUI startup and LTX compatibility log** in the same panel. This exposes the managed runtime's log, including import errors and startup crashes that would otherwise remain hidden in API state. No PowerShell, browser API manipulation, or log-path hunting is required.
+
+A fresh managed start now refuses to accept a workflow when required Content Engine nodes failed to register, with an actionable message instead of allowing the later raw 400. Unrelated third-party graphs are not blocked because they do not need our decoder. External ComfyUI processes are never killed or replaced by this check; external addresses on another loopback port are honored and preserved.
+
+For a hand-managed external runtime, install `comfy_extensions/content_engine_ltx` as `<ComfyUI>/custom_nodes/content_engine_ltx/__init__.py` (not duplicated nesting), then completely restart that runtime. Managed starts copy the extension automatically, but already-running external services must be restarted by their operator before newly copied nodes can register.
 
 ComfyUI, its dependencies, and models are downloaded on demand rather than bundled into the desktop executables. DreamShaper and LTX use Open RAIL-M family licenses. LTX permits commercial use subject to its restrictions, requires machine-generated-content disclosure in bot-like contexts, prohibits uses including non-consensual impersonation, and leaves output accountability with the operator. LTX-2.3 and LTX-2.5 are exceptions (see below): LTX-2.3 ships under the `ltx-2-community-license-agreement` and LTX-2.5 under the `ltx-2.x-community-license-agreement` shown on their HuggingFace pages — free commercial use for organizations under $10M annual revenue, with attribution and use restrictions — which is not the Open RAIL-M family license text kept for older models in `licenses/`. ComfyUI and model licenses, input rights, output rights, hardware requirements, and generation suitability remain the operator’s responsibility. Reference guidance improves continuity but does not guarantee identical characters, objects, or scene geometry. Local generation is not automatically cinema quality; inspect and approve every shot before delivery.
 

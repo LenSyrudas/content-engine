@@ -44,6 +44,8 @@ export default function ProviderStudio({ onSaved }) {
   const [videoModelInstallNote, setVideoModelInstallNote] = useState('');
   const [ltx25Access, setLtx25Access] = useState(null);
   const [accessBusy, setAccessBusy] = useState(false);
+  const [ltxCompatibility, setLtxCompatibility] = useState(null);
+  const [ltxCompatibilityBusy, setLtxCompatibilityBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
 
@@ -182,6 +184,24 @@ export default function ProviderStudio({ onSaved }) {
       setError(caught.message);
     } finally {
       setRuntimeBusy(false);
+    }
+  }
+
+  async function checkLtxCompatibility() {
+    setLtxCompatibilityBusy(true);
+    setError('');
+    setMessage('');
+    try {
+      const response = await fetch('/api/content-engine/ltx-compatibility', { method: 'POST' });
+      const report = await response.json();
+      if (!response.ok) throw new Error(report.error || 'The LTX compatibility check failed.');
+      setLtxCompatibility(report);
+      if (report.registered) setMessage(report.message);
+      else setError(report.message);
+    } catch (caught) {
+      setError(caught.message);
+    } finally {
+      setLtxCompatibilityBusy(false);
     }
   }
 
@@ -339,7 +359,9 @@ export default function ProviderStudio({ onSaved }) {
             <div className="local-runtime-actions"><button className="secondary-button" disabled={!folderPickerAvailable || anyInstallerActive} onClick={chooseLocalServicesFolder}><FolderOpen size={14} />Choose folder…</button>{!folderPickerAvailable && <small>Folder picker available in the desktop app; type or paste a path here instead.</small>}</div>
             <div className="local-runtime-status local-install-location"><strong>Models and services currently install to:</strong><span>{resolvedLocalServicesRoot || '…'}</span>{videoModelInstallNote ? <span>Video models install next to the detected ComfyUI runtime in {videoModelInstallNote}, not the folder above.</span> : null}</div>
             <div className={`local-runtime-status ${localComfy?.running ? 'running' : ''}`}><strong>{localComfy?.starting ? 'Starting ComfyUI…' : localComfy?.running ? localComfy.external ? 'External ComfyUI detected' : `ComfyUI running · ${localComfy.runningBackend === 'cuda' ? 'NVIDIA CUDA · Wan' : localComfy.runningBackend === 'directml' ? 'DirectML GPU' : 'CPU'}` : 'Local ComfyUI stopped'}</strong><span>{localComfy?.external ? 'The external service controls its own compute device.' : `DirectML: ${localComfy?.installations?.directml?.available ? 'installed' : 'not found'} · CPU: ${localComfy?.installations?.cpu?.available ? 'installed' : 'not found'}`}</span></div>
-            <div className="local-runtime-actions"><button className="secondary-button" disabled={anyInstallerActive || runtimeBusy || busy} onClick={() => controlLocalComfy('start')}>{runtimeBusy ? <LoaderCircle className="spin" size={15} /> : null}{runtimeBusy ? 'Starting…' : `Start ${settings.CONTENT_ENGINE_COMFY_DEVICE === 'cpu' ? 'CPU' : 'DirectML'} ComfyUI`}</button>{localComfy?.managed && localComfy.running && <button className="secondary-button" disabled={anyInstallerActive || runtimeBusy} onClick={() => controlLocalComfy('stop')}>Stop local ComfyUI</button>}</div>
+            <div className="local-runtime-actions"><button className="secondary-button" disabled={anyInstallerActive || runtimeBusy || busy} onClick={() => controlLocalComfy('start')}>{runtimeBusy ? <LoaderCircle className="spin" size={15} /> : null}{runtimeBusy ? 'Starting…' : `Start ${settings.CONTENT_ENGINE_COMFY_DEVICE === 'cpu' ? 'CPU' : 'DirectML'} ComfyUI`}</button>{localComfy?.managed && localComfy.running && <button className="secondary-button" disabled={anyInstallerActive || runtimeBusy} onClick={() => controlLocalComfy('stop')}>Stop local ComfyUI</button>}<button className="secondary-button" disabled={ltxCompatibilityBusy || anyInstallerActive} onClick={checkLtxCompatibility}>{ltxCompatibilityBusy ? <LoaderCircle className="spin" size={15} /> : null}{ltxCompatibilityBusy ? 'Checking…' : 'Check LTX compatibility'}</button></div>
+            {ltxCompatibility && <div className={`local-runtime-status ${ltxCompatibility.registered ? 'running' : ''}`}><strong>LTX custom nodes: {ltxCompatibility.registered ? 'Registered' : 'Not registered / unreachable'}</strong><span>{ltxCompatibility.message}</span>{ltxCompatibility.detail && <span>{ltxCompatibility.detail}</span>}</div>}
+            {(ltxCompatibility?.logTail || localComfy?.logTail || localComfy?.error) && <details className="take-reviews ltx-startup-log"><summary>ComfyUI startup and LTX compatibility log</summary>{localComfy?.error && <p className="error-banner">{localComfy.error}</p>}<pre className="render-log">{ltxCompatibility?.logTail || localComfy?.logTail}</pre></details>}
             <small>DirectML is the default and does not require NVML. Switching backends stops the managed service first. External ComfyUI services are left running.</small>
           </div>
           <label>Installed image checkpoint<input list="local-comfy-checkpoints" value={settings.CONTENT_ENGINE_COMFY_CHECKPOINT || ''} onChange={(event) => update('CONTENT_ENGINE_COMFY_CHECKPOINT', event.target.value)} placeholder="Exact .safetensors filename, or use an image workflow" /><datalist id="local-comfy-checkpoints">{localComfy?.checkpoints?.map((checkpoint) => <option value={checkpoint} key={checkpoint} />)}</datalist></label>

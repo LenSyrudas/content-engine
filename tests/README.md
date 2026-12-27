@@ -10,7 +10,8 @@
   `shot_review_workflow.mjs`, `studio_assets.mjs`,
   `reliability_workflow.mjs`, `delivery_workflow.mjs`, `custom_duration.mjs`,
   `editorial_retiming.mjs`, `ai_content_workflow.mjs`, `local_ai_workflow.mjs`,
-  `free_local_provider_workflow.mjs`, then `node --test tests/vram_profile.test.mjs`,
+  `free_local_provider_workflow.mjs`, then `node --test tests/ltx_compatibility_guard.test.mjs`,
+  `tests/vram_profile.test.mjs`,
   `tests/ltx23_registry.test.mjs`, and `tests/ltx25_registry.test.mjs`.
 - `npm run test:python` — the full unittest tier:
   `.runtime\python\python.exe -m unittest discover -s tests -p "test_*.py"` (122 tests).

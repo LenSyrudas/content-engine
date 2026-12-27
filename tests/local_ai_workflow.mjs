@@ -38,6 +38,7 @@ const promptRequests = [];
 const voiceRequests = [];
 const referenceUploads = [];
 let promptCounter = 0;
+let ltxNodeRegistered = false;
 
 const provider = createServer(async (req, res) => {
   const chunks = [];
@@ -50,6 +51,14 @@ const provider = createServer(async (req, res) => {
     promptRequests.push({ id, workflow: payload.prompt });
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ prompt_id: id }));
+    return;
+  }
+  if (req.method === 'GET' && req.url === '/object_info/ContentEngineLTXVDecodeCPU') {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    const payload = ltxNodeRegistered
+      ? { ContentEngineLTXVDecodeCPU: { name: 'ContentEngineLTXVDecodeCPU', input: { required: {} } } }
+      : {};
+    res.end(JSON.stringify(payload));
     return;
   }
   if (req.method === 'GET' && req.url.startsWith('/history/')) {
@@ -172,6 +181,11 @@ try {
   if (!saveResponse.ok || !saved.configured.comfyImage || !saved.configured.comfyVideo || !saved.configured.localVoice) throw new Error(JSON.stringify(saved));
   if (!saved.workflows.video || saved.workflows.image || !saved.engine.comfyImageConfigured || !saved.engine.comfyVideoConfigured || !saved.engine.localVoiceConfigured) throw new Error(`Local readiness is incorrect: ${JSON.stringify(saved)}`);
   if (JSON.stringify(saved).includes('never-return-this-credential')) throw new Error('Provider API exposed a credential.');
+  const missingCompatibility = await (await fetch(`${api}/api/content-engine/ltx-compatibility`, { method: 'POST' })).json();
+  if (missingCompatibility.registered || !missingCompatibility.message.includes('invalid_prompt HTTP 400') || missingCompatibility.httpStatus !== 200) throw new Error(`Empty custom-node registration was misreported: ${JSON.stringify(missingCompatibility)}`);
+  ltxNodeRegistered = true;
+  const liveCompatibility = await (await fetch(`${api}/api/content-engine/ltx-compatibility`, { method: 'POST' })).json();
+  if (!liveCompatibility.registered || liveCompatibility.endpoint !== mockUrl || !liveCompatibility.message.includes('loaded successfully')) throw new Error(`Live custom-node registration was misreported: ${JSON.stringify(liveCompatibility)}`);
 
   const rejected = await fetch(`${api}/api/content-engine/providers`, {
     method: 'PUT', headers: { 'Content-Type': 'application/json' },

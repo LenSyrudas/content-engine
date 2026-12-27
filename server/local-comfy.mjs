@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import net from 'node:net';
-import { cp, mkdir, readdir, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 const BACKENDS = new Set(['directml', 'cpu']);
@@ -105,9 +105,52 @@ export function createLocalComfyManager({ engineRoot, dataRoot }) {
   }
 
   async function endpointReady() {
+    const endpoint = String(process.env.CONTENT_ENGINE_COMFY_BASE_URL || ENDPOINT).replace(/\/+$/, '');
     try {
-      const response = await fetch(`${ENDPOINT}/system_stats`, { signal: AbortSignal.timeout(1500) });
+      const response = await fetch(`${endpoint}/system_stats`, { signal: AbortSignal.timeout(1500) });
       return response.ok;
+    } catch {
+      return false;
+    }
+  }
+
+  async function checkLtxCompatibility() {
+    const node = 'ContentEngineLTXVDecodeCPU';
+    const endpoint = String(process.env.CONTENT_ENGINE_COMFY_BASE_URL || ENDPOINT).replace(/\/+$/, '');
+    const report = { registered: false, endpoint, node, httpStatus: null, logTail: log.slice(-12000) };
+    try {
+      const response = await fetch(`${endpoint}/object_info/${node}`, { signal: AbortSignal.timeout(6000) });
+      report.httpStatus = response.status;
+      const text = await response.text();
+      let payload = null;
+      try { payload = JSON.parse(text); } catch { /* Error pages are reported by status below. */ }
+      report.registered = response.ok && Boolean(payload?.[node]);
+      report.message = report.registered
+        ? `${node} is registered at ${endpoint}. The LTX compatibility extension loaded successfully.`
+        : `ComfyUI responded at ${endpoint}, but ${node} is not registered (HTTP ${response.status}${text.trim() === '{}' ? ', empty object' : ''}). This is the exact cause of an invalid_prompt HTTP 400. Install/reload content_engine_ltx on this runtime and check the startup log below.`;
+      if (!report.registered && !response.ok) report.detail = text.slice(0, 1200);
+    } catch (error) {
+      report.httpStatus = 0;
+      report.message = `No ComfyUI endpoint is reachable at ${endpoint}: ${error.message}. Start ComfyUI, then check again. If it exits on startup, the log below should show the import or backend failure.`;
+    }
+    return report;
+  }
+
+  async function assertLtxCompatibility() {
+    const report = await checkLtxCompatibility();
+    if (!report.registered) throw new Error(`${report.message} Startup log: ${report.logTail.slice(-2000)}`);
+    return report;
+  }
+
+  async function requiresLtxCompatibility(videoModel) {
+    if (['ltx2b', 'ltx13b'].includes(videoModel)) return true;
+    const workflow = process.env.CONTENT_ENGINE_COMFY_VIDEO_WORKFLOW;
+    if (!workflow) return false;
+    try {
+      // Only require our extension for workflows that actually use its custom decoder;
+      // unrelated third-party graphs (including vendor LTX-2.3/2.5 graphs) must not be blocked.
+      const content = await readFile(workflow, 'utf8');
+      return content.includes('ContentEngineLTXVDecodeCPU');
     } catch {
       return false;
     }
@@ -177,13 +220,16 @@ export function createLocalComfyManager({ engineRoot, dataRoot }) {
     const videoProfile = wan || videoModel === 'ltx13b' ? videoModel : 'default';
     if (running && runningBackend === backend && runningVideoProfile === videoProfile) return state();
     if (child || running) await stop();
+    const ltxCompatibilityRequired = !wan && await requiresLtxCompatibility(videoModel);
     if (await endpointReady()) {
+      if (ltxCompatibilityRequired) await assertLtxCompatibility();
       running = true;
       managed = false;
       runningBackend = null;
       runningVideoProfile = videoProfile;
       lastError = '';
-      process.env.CONTENT_ENGINE_COMFY_BASE_URL = ENDPOINT;
+      // Preserve the external endpoint we just adopted. Overwriting it with the managed
+      // default would make diagnostics and subsequent productions contact another runtime.
       return state();
     }
 
@@ -250,6 +296,7 @@ export function createLocalComfyManager({ engineRoot, dataRoot }) {
       const cleanLog = log.replace(/\u001b\[[0-9;]*m/g, '');
       const expectedDevice = wan ? 'Device: cuda' : backend === 'directml' ? 'Device: privateuseone' : 'Device: cpu';
       if (!cleanLog.includes(expectedDevice)) throw new Error(`ComfyUI did not confirm ${expectedDevice}.\n${cleanLog.slice(-2500)}\n${wan ? 'Wan 2.2 needs an NVIDIA CUDA device; on AMD Radeon hardware use LTX AI video or a ROCm/Vulkan ComfyUI endpoint instead.' : ''}`);
+      if (ltxCompatibilityRequired) await assertLtxCompatibility();
       running = true;
       starting = false;
       if (!wan) process.env.CONTENT_ENGINE_COMFY_DEVICE = backend;
@@ -264,5 +311,5 @@ export function createLocalComfyManager({ engineRoot, dataRoot }) {
     }
   }
 
-  return { initialize, start, stop, state };
+  return { initialize, start, stop, state, checkLtxCompatibility };
 }
