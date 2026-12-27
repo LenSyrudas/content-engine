@@ -282,6 +282,53 @@ const COORDINATE_PATCHED = `        coord_device = torch.device("cpu") if device
             indexing="ij",
         )`;
 
+// Shared by the LTX installer and by managed DirectML launches: a runtime installed before a
+// compatibility patch existed (or set up outside the installer) would otherwise fail mid-sampling
+// with "the dimesion of at::Tensor must be 4 or lower, but got 5" (5D LTX coordinate tensors on
+// DirectML). Returns 'patched', 'already-patched', 'missing' or 'unrecognized'.
+export async function applyLtxCoordinatePatch(comfyRoot, log = () => {}) {
+  const target = path.join(comfyRoot, 'comfy', 'ldm', 'lightricks', 'symmetric_patchifier.py');
+  let source;
+  try { source = await readFile(target, 'utf8'); } catch { return 'missing'; }
+  const newline = source.includes('\r\n') ? '\r\n' : '\n';
+  const normalized = source.replace(/\r\n/g, '\n');
+  if (normalized.includes(COORDINATE_PATCHED)) return 'already-patched';
+  if (!normalized.includes(COORDINATE_ORIGINAL)) return 'unrecognized';
+  const patched = normalized.replace(COORDINATE_ORIGINAL, COORDINATE_PATCHED);
+  if (!patched.includes('return latent_coords.to(device)')) return 'unrecognized';
+  await writeFile(target, patched.replace(/\n/g, newline), 'utf8');
+  log('Applied the DirectML 5D-coordinate compatibility patch.');
+  return 'patched';
+}
+
+export async function applyDirectml13bPatch(comfyRoot, log = () => {}) {
+  const target = path.join(comfyRoot, 'comfy', 'model_management.py');
+  let source;
+  try { source = await readFile(target, 'utf8'); } catch { return 'missing'; }
+  const newline = source.includes('\r\n') ? '\r\n' : '\n';
+  const normalized = source.replace(/\r\n/g, '\n');
+  const castAnchor = 'def cast_to(weight, dtype=None, device=None, non_blocking=False, copy=False, stream=None):\n';
+  const castPatch = '    if directml_enabled and weight.dtype in FLOAT8_TYPES and dtype is not None and weight.dtype != dtype and device is not None and weight.device != device:\n        weight = weight.to(dtype=dtype)\n';
+  const loadAnchor = '        self.model_use_more_vram(use_more_vram, force_patch_weights=force_patch_weights)\n        real_model = self.model.model';
+  const loadPatch = '        if directml_enabled and lowvram_model_memory > 0:\n            self.model.patch_model(self.device, lowvram_model_memory=lowvram_model_memory)\n        else:\n            self.model_use_more_vram(use_more_vram, force_patch_weights=force_patch_weights)\n        real_model = self.model.model';
+  let patched = normalized;
+  let applied = false;
+  if (!patched.includes(castPatch)) {
+    if (patched.split(castAnchor).length !== 2) return 'unrecognized';
+    patched = patched.replace(castAnchor, castAnchor + castPatch);
+    applied = true;
+  }
+  if (!patched.includes(loadPatch)) {
+    if (patched.split(loadAnchor).length !== 2) return 'unrecognized';
+    patched = patched.replace(loadAnchor, loadPatch);
+    applied = true;
+  }
+  if (!applied) return 'already-patched';
+  await writeFile(target, patched.replace(/\n/g, newline), 'utf8');
+  log('Applied the verified DirectML FP8-storage and low-memory compatibility patches.');
+  return 'patched';
+}
+
 async function exists(target) {
   try { await stat(target); return true; } catch { return false; }
 }
@@ -486,38 +533,15 @@ export function createLocalVideoInstaller({ dataRoot, engineRoot, beforeInstall,
   }
 
   async function patchCoordinates(comfyRoot) {
-    const target = path.join(comfyRoot, 'comfy', 'ldm', 'lightricks', 'symmetric_patchifier.py');
-    const source = await readFile(target, 'utf8');
-    const newline = source.includes('\r\n') ? '\r\n' : '\n';
-    const normalized = source.replace(/\r\n/g, '\n');
-    if (normalized.includes(COORDINATE_PATCHED)) return;
-    if (!normalized.includes(COORDINATE_ORIGINAL)) throw new Error('The pinned ComfyUI LTX coordinate source does not match the supported release. The DirectML compatibility patch was not applied.');
-    const patched = normalized.replace(COORDINATE_ORIGINAL, COORDINATE_PATCHED);
-    if (!patched.includes('return latent_coords.to(device)')) throw new Error('The LTX coordinate patch requires the pinned return statement.');
-    await writeFile(target, patched.replace(/\n/g, newline), 'utf8');
-    capture('Applied the DirectML 5D-coordinate compatibility patch.');
+    const result = await applyLtxCoordinatePatch(comfyRoot, capture);
+    if (result === 'missing') throw new Error('The pinned ComfyUI LTX coordinate source does not match the supported release. The DirectML compatibility patch was not applied.');
+    if (result === 'unrecognized') throw new Error('The pinned ComfyUI LTX coordinate source does not match the supported release. The DirectML compatibility patch was not applied.');
   }
 
   async function patchDirectml13b(comfyRoot) {
-    const target = path.join(comfyRoot, 'comfy', 'model_management.py');
-    const source = await readFile(target, 'utf8');
-    const newline = source.includes('\r\n') ? '\r\n' : '\n';
-    const normalized = source.replace(/\r\n/g, '\n');
-    const castAnchor = 'def cast_to(weight, dtype=None, device=None, non_blocking=False, copy=False, stream=None):\n';
-    const castPatch = '    if directml_enabled and weight.dtype in FLOAT8_TYPES and dtype is not None and weight.dtype != dtype and device is not None and weight.device != device:\n        weight = weight.to(dtype=dtype)\n';
-    const loadAnchor = '        self.model_use_more_vram(use_more_vram, force_patch_weights=force_patch_weights)\n        real_model = self.model.model';
-    const loadPatch = '        if directml_enabled and lowvram_model_memory > 0:\n            self.model.patch_model(self.device, lowvram_model_memory=lowvram_model_memory)\n        else:\n            self.model_use_more_vram(use_more_vram, force_patch_weights=force_patch_weights)\n        real_model = self.model.model';
-    let patched = normalized;
-    if (!patched.includes(castPatch)) {
-      if (patched.split(castAnchor).length !== 2) throw new Error('The pinned DirectML cast function did not match; no 13B compatibility patch was applied.');
-      patched = patched.replace(castAnchor, castAnchor + castPatch);
-    }
-    if (!patched.includes(loadPatch)) {
-      if (patched.split(loadAnchor).length !== 2) throw new Error('The pinned low-memory loader did not match; no 13B compatibility patch was applied.');
-      patched = patched.replace(loadAnchor, loadPatch);
-    }
-    await writeFile(target, patched.replace(/\n/g, newline), 'utf8');
-    capture('Applied the verified DirectML FP8-storage and low-memory compatibility patches.');
+    const result = await applyDirectml13bPatch(comfyRoot, capture);
+    if (result === 'missing') throw new Error('The pinned DirectML cast function did not match; no 13B compatibility patch was applied.');
+    if (result === 'unrecognized') throw new Error('The pinned low-memory loader did not match; no 13B compatibility patch was applied.');
   }
 
   async function prepareWan(targetRoot) {

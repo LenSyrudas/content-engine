@@ -1,12 +1,26 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { createLocalComfyManager } from '../server/local-comfy.mjs';
+import { applyLtxCoordinatePatch } from '../server/local-video-installer.mjs';
+
+// Unpatched LTX coordinate source from the pinned ComfyUI 0.3.57 runtime. On DirectML the 5D
+// repeat in get_latent_coords throws "the dimesion of at::Tensor must be 4 or lower, but got 5".
+const UNPATCHED_PATCHIFIER = `class Patchifier:
+    def get_latent_coords(self, latent_num_frames, latent_height, latent_width, batch_size, device):
+        latent_sample_coords = torch.meshgrid(
+            torch.arange(0, latent_num_frames, self._patch_size[0], device=device),
+            torch.arange(0, latent_height, self._patch_size[1], device=device),
+            torch.arange(0, latent_width, self._patch_size[2], device=device),
+            indexing="ij",
+        )
+        return latent_coords.to(device)
+`;
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -70,6 +84,11 @@ test('an LTX start relaunches a managed ComfyUI that was started earlier without
   const comfyRoot = path.join(servicesRoot, 'ComfyUI-DirectML');
   await mkdir(comfyRoot, { recursive: true });
   await writeFile(path.join(comfyRoot, 'main.py'), FAKE_MAIN);
+  // An older managed DirectML install: unpatched LTX coordinate source, as left by earlier builds
+  // or setups that did not run the LTX installer's compatibility patching.
+  const patchifierPath = path.join(comfyRoot, 'comfy', 'ldm', 'lightricks', 'symmetric_patchifier.py');
+  await mkdir(path.dirname(patchifierPath), { recursive: true });
+  await writeFile(patchifierPath, UNPATCHED_PATCHIFIER);
   const created = spawnSync(python, ['-m', 'venv', '--without-pip', path.join(servicesRoot, 'comfyui-directml-venv')], {
     encoding: 'utf8', windowsHide: true, timeout: 120000,
   });
@@ -109,6 +128,10 @@ test('an LTX start relaunches a managed ComfyUI that was started earlier without
   assert.equal(first.running, true);
   assert.equal(first.managed, true, JSON.stringify(first));
   assert.equal(existsSync(path.join(comfyRoot, 'custom_nodes', 'content_engine_ltx', '__init__.py')), true);
+  // The DirectML 5D-coordinate compatibility patch is applied before the runtime launches, so an
+  // existing installation missing it no longer crashes later in SamplerCustom.
+  assert.match(readFileSync(patchifierPath, 'utf8'), /coord_device = torch\.device\("cpu"\) if device\.type == "privateuseone" else device/);
+  assert.equal(await applyLtxCoordinatePatch(comfyRoot), 'already-patched');
   // The fake ComfyUI booted with FORCE_UNREGISTERED, simulating a runtime that started before the
   // extension existed. A later LTX production reuses the same backend/profile, so it must verify
   // registration, stop this managed runtime and relaunch it instead of reusing it as-is.

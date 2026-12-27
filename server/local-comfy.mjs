@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import net from 'node:net';
 import { cp, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { applyDirectml13bPatch, applyLtxCoordinatePatch } from './local-video-installer.mjs';
 
 const BACKENDS = new Set(['directml', 'cpu']);
 const ENDPOINT = 'http://127.0.0.1:8188';
@@ -414,6 +415,26 @@ export function createLocalComfyManager({ engineRoot, dataRoot }) {
     managed = true;
     runningBackend = backend;
     runningVideoProfile = videoProfile;
+    if (!wan && backend === 'directml') {
+      // Managed DirectML installs created before a compatibility patch existed (or outside the
+      // installer) would fail mid-sampling with "the dimesion of at::Tensor must be 4 or lower,
+      // but got 5". Re-check and repair the same pinned patches the LTX installer applies before
+      // every managed DirectML launch; an unexpected ComfyUI build is logged, never blocked here.
+      try {
+        const coordinates = await applyLtxCoordinatePatch(current.comfyRoot, capture);
+        if (coordinates === 'missing' || coordinates === 'unrecognized') capture(`DirectML LTX coordinate patch could not be applied (${coordinates}); this ComfyUI build differs from the pinned 0.3.57 runtime, so 5D tensor operations may still fail on DirectML.`);
+      } catch (error) {
+        capture(`DirectML LTX coordinate patch failed: ${error.message}`);
+      }
+      if (videoProfile === 'ltx13b') {
+        try {
+          const distilled = await applyDirectml13bPatch(current.comfyRoot, capture);
+          if (distilled === 'missing' || distilled === 'unrecognized') capture(`DirectML 13B compatibility patch could not be applied (${distilled}).`);
+        } catch (error) {
+          capture(`DirectML 13B compatibility patch failed: ${error.message}`);
+        }
+      }
+    }
     const launched = spawn(current.python, args, { cwd: current.comfyRoot, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
     child = launched;
     launched.stdout.on('data', capture);
