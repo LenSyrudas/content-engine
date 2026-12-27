@@ -1,0 +1,116 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import net from 'node:net';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { test } from 'node:test';
+import { createLocalComfyManager } from '../server/local-comfy.mjs';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+const FAKE_MAIN = `import json, os
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+registered = os.path.exists(os.path.join(os.getcwd(), 'custom_nodes', 'content_engine_ltx', '__init__.py'))
+print('Using directml with device: fake', flush=True)
+print('Device: privateuseone', flush=True)
+print('Import times for custom nodes:', flush=True)
+print('  0.0 seconds: ' + ('content_engine_ltx' if registered else 'websocket_image_save.py'), flush=True)
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == '/system_stats':
+            body = {'system': {'comfyui_version': '0.3.57'}, 'devices': []}
+        elif self.path == '/object_info/ContentEngineLTXVDecodeCPU':
+            body = {'ContentEngineLTXVDecodeCPU': {'name': 'ContentEngineLTXVDecodeCPU'}} if registered else {}
+        else:
+            self.send_response(404)
+            self.end_headers()
+            return
+        payload = json.dumps(body).encode('utf-8')
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def log_message(self, *args):
+        pass
+
+
+HTTPServer(('127.0.0.1', int(os.environ['TEST_FAKE_COMFY_PORT'])), Handler).serve_forever()
+`;
+
+const portTaken = () => new Promise((resolve) => {
+  const probe = net.createServer();
+  probe.once('error', () => resolve(true));
+  probe.listen(8188, '127.0.0.1', () => probe.close(() => resolve(false)));
+});
+
+test('an LTX start relaunches a managed ComfyUI that was started earlier without the extension', async (t) => {
+  const python = process.env.CONTENT_ENGINE_TEST_PYTHON || 'python';
+  const probe = spawnSync(python, ['--version'], { encoding: 'utf8', windowsHide: true });
+  if (probe.status !== 0) {
+    t.skip(`${python} is unavailable; skipping the managed-runtime retrofit regression`);
+    return;
+  }
+  // Managed ComfyUI always listens on 127.0.0.1:8188, so this test uses the real managed port.
+  if (await portTaken()) {
+    t.skip('port 8188 is already in use; skipping the managed-runtime retrofit regression');
+    return;
+  }
+  const temporary = await mkdtemp(path.join(root, 'diagnostics', 'ltx-retrofit-'));
+  const servicesRoot = path.join(temporary, 'local-services');
+  const comfyRoot = path.join(servicesRoot, 'ComfyUI-DirectML');
+  await mkdir(comfyRoot, { recursive: true });
+  await writeFile(path.join(comfyRoot, 'main.py'), FAKE_MAIN);
+  const created = spawnSync(python, ['-m', 'venv', '--without-pip', path.join(servicesRoot, 'comfyui-directml-venv')], {
+    encoding: 'utf8', windowsHide: true, timeout: 120000,
+  });
+  assert.equal(created.status, 0, `could not create the fake managed venv: ${created.stderr || created.error?.message}`);
+
+  const previous = {
+    root: process.env.CONTENT_ENGINE_LOCAL_SERVICES_ROOT,
+    endpoint: process.env.CONTENT_ENGINE_COMFY_BASE_URL,
+    device: process.env.CONTENT_ENGINE_COMFY_DEVICE,
+    workflow: process.env.CONTENT_ENGINE_COMFY_VIDEO_WORKFLOW,
+    fakePort: process.env.TEST_FAKE_COMFY_PORT,
+  };
+  process.env.CONTENT_ENGINE_LOCAL_SERVICES_ROOT = servicesRoot;
+  process.env.CONTENT_ENGINE_COMFY_BASE_URL = 'http://127.0.0.1:8188';
+  process.env.CONTENT_ENGINE_COMFY_DEVICE = 'directml';
+  process.env.TEST_FAKE_COMFY_PORT = '8188';
+  delete process.env.CONTENT_ENGINE_COMFY_VIDEO_WORKFLOW;
+
+  const manager = createLocalComfyManager({ engineRoot: root, dataRoot: path.join(temporary, 'data') });
+  t.after(async () => {
+    await manager.stop().catch(() => {});
+    for (const [key, value] of Object.entries(previous)) {
+      const name = { root: 'CONTENT_ENGINE_LOCAL_SERVICES_ROOT', endpoint: 'CONTENT_ENGINE_COMFY_BASE_URL', device: 'CONTENT_ENGINE_COMFY_DEVICE', workflow: 'CONTENT_ENGINE_COMFY_VIDEO_WORKFLOW', fakePort: 'TEST_FAKE_COMFY_PORT' }[key];
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    await rm(temporary, { recursive: true, force: true });
+  });
+
+  await manager.initialize();
+  // 1. Manual Start button / image-only production: videoModel 'auto' with no custom workflow.
+  //    This cannot know the packaged LTX graph needs our decoder, so ComfyUI starts without it.
+  const first = await manager.start('directml', 'auto');
+  assert.equal(first.running, true);
+  assert.equal(first.managed, true, JSON.stringify(first));
+  assert.equal((await manager.checkLtxCompatibility()).registered, false);
+  assert.equal(existsSync(path.join(comfyRoot, 'custom_nodes', 'content_engine_ltx', '__init__.py')), false);
+
+  // 2. An LTX production reuses the same backend/profile. The running runtime lacks the decoder,
+  //    so it must be stopped and relaunched with the synced extension instead of reused as-is.
+  const second = await manager.start('directml', 'ltx2b');
+  assert.equal(second.running, true);
+  assert.equal(second.managed, true, JSON.stringify(second));
+  assert.equal(existsSync(path.join(comfyRoot, 'custom_nodes', 'content_engine_ltx', '__init__.py')), true);
+  const report = await manager.checkLtxCompatibility();
+  assert.equal(report.registered, true, JSON.stringify(report));
+});

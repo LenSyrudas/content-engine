@@ -305,9 +305,25 @@ export function createLocalComfyManager({ engineRoot, dataRoot }) {
     const wan = videoModel === 'wan22';
     if (wan) backend = 'directml'; // Use the managed ComfyUI installation with an isolated CUDA torch stack.
     const videoProfile = wan || videoModel === 'ltx13b' ? videoModel : 'default';
-    if (running && runningBackend === backend && runningVideoProfile === videoProfile) return state();
-    if (child || running) await stop();
     const ltxCompatibilityRequired = !wan && await requiresLtxCompatibility(videoModel);
+    if (running && runningBackend === backend && runningVideoProfile === videoProfile) {
+      if (!ltxCompatibilityRequired) return state();
+      // A ComfyUI started earlier without this requirement (the manual Start button or an
+      // image-only production uses videoModel 'auto', which cannot know about the packaged LTX
+      // graph) or an adopted endpoint may be missing our extension. Verify before reusing it;
+      // otherwise stop only our own managed runtime and relaunch below, which syncs it first.
+      const report = await checkLtxCompatibility();
+      if (report.registered) return state();
+      if (managed && child) {
+        await stop();
+      } else {
+        const reclaimed = await stopOrphanedManagedComfy();
+        if (!reclaimed) throw new Error(`${report.message} Startup log: ${report.logTail.slice(-2000)}`);
+        if (running) await stop();
+      }
+    } else if (child || running) {
+      await stop();
+    }
     if (await endpointReady()) {
       let reclaimed = false;
       if (ltxCompatibilityRequired) {
