@@ -140,15 +140,26 @@ export function createLocalComfyInstaller({ dataRoot, python, beforeInstall, onI
     if (beforeInstall) await beforeInstall();
 
     // The DirectML compatibility patches and torch-directml 0.2.5 only support the pinned
-    // ComfyUI release. A manually upgraded ComfyUI (for example 0.48.2) is not compatible:
-    // replace both the source and the isolated venv so a clean pinned runtime is rebuilt while
-    // downloaded models in the shared models folder are preserved.
+    // ComfyUI release (newer upstream releases such as 0.48.2 removed the --directml backend
+    // entirely). Preserve a manually upgraded ComfyUI and its venv as backups instead of deleting
+    // them, then rebuild a clean pinned runtime beside them; shared models are left in place.
     const installedVersion = await readComfyUiVersion(comfyRoot);
     if (installedVersion && installedVersion !== COMFY_VERSION && await exists(path.join(comfyRoot, 'main.py'))) {
-      capture(`Existing ComfyUI ${installedVersion} is not the pinned ${COMFY_VERSION}; restoring the pinned runtime and rebuilding its isolated Python environment.`);
-      update('working', 2, 'ComfyUI source', `Replacing ComfyUI ${installedVersion} with the pinned ${COMFY_VERSION} runtime…`, { targetRoot });
-      await rm(comfyRoot, { recursive: true, force: true });
-      await rm(environment, { recursive: true, force: true });
+      const safeVersion = installedVersion.replace(/[^0-9A-Za-z._-]/g, '_');
+      const suffix = `${safeVersion}-${Date.now()}`;
+      const comfyBackup = `${comfyRoot}.backup-${suffix}`;
+      const environmentBackup = `${environment}.backup-${suffix}`;
+      update('working', 2, 'ComfyUI source', `Backing up ComfyUI ${installedVersion} and preparing the pinned ${COMFY_VERSION} runtime…`, { targetRoot });
+      try {
+        await rename(comfyRoot, comfyBackup);
+        capture(`Moved non-pinned ComfyUI ${installedVersion} to ${comfyBackup} (kept as a backup, not deleted).`);
+        if (await exists(environment)) {
+          await rename(environment, environmentBackup);
+          capture(`Moved its Python environment to ${environmentBackup} (kept as a backup, not deleted).`);
+        }
+      } catch (error) {
+        throw new Error(`Could not move the non-pinned ComfyUI ${installedVersion} aside (close any ComfyUI process using it, then retry): ${error.message}`);
+      }
     }
 
     if (await exists(environmentPython) && await exists(path.join(comfyRoot, 'main.py')) && await exists(checkpoint) && await sha256(checkpoint) === DOWNLOADS.model.sha256) {

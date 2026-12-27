@@ -222,7 +222,7 @@ export function createLocalComfyManager({ engineRoot, dataRoot }) {
       const version = await readComfyUiVersion(comfyRoot);
       if (version && version !== PINNED_COMFY_VERSION) {
         report.comfyVersionMismatch = { found: version, pinned: PINNED_COMFY_VERSION };
-        report.message += ` The managed DirectML ComfyUI source is version ${version}, but Content Engine is pinned to ComfyUI ${PINNED_COMFY_VERSION} (its DirectML compatibility patches and torch-directml 0.2.5 target only that build). Click Verify DirectML installation (or Install DirectML + model) to restore the pinned runtime automatically; downloaded models are kept.`;
+        report.message += ` The managed DirectML ComfyUI source is version ${version}, but Content Engine is pinned to ComfyUI ${PINNED_COMFY_VERSION}: newer ComfyUI releases (such as 0.48.2) removed the --directml backend, and torch-directml 0.2.5 only supports torch 2.4.1. Click Verify DirectML installation (or Install DirectML + model) to move this source aside as a backup and install the pinned runtime automatically; downloaded models are kept.`;
       } else if (await ltxCoordinatePatchNeeded(comfyRoot)) {
         report.directmlPatchPending = true;
         report.message += ' The managed DirectML LTX coordinate compatibility patch is not applied yet; Content Engine repairs the file and relaunches its own managed runtime the next time ComfyUI is started for LTX.';
@@ -371,7 +371,7 @@ export function createLocalComfyManager({ engineRoot, dataRoot }) {
     if (!wan && backend === 'directml' && current) {
       const installedVersion = await readComfyUiVersion(current.comfyRoot);
       if (installedVersion && installedVersion !== PINNED_COMFY_VERSION) {
-        throw new Error(`ComfyUI at ${current.comfyRoot} is version ${installedVersion}, but Content Engine's managed DirectML runtime is pinned to ComfyUI ${PINNED_COMFY_VERSION}: the DirectML compatibility patches and torch-directml 0.2.5 target only that build. Open AI provider setup and click "Verify DirectML installation" (or "Install DirectML + model") — the installer automatically replaces this ComfyUI source with the pinned ${PINNED_COMFY_VERSION} runtime and rebuilds its isolated Python environment, keeping your downloaded models.`);
+        throw new Error(`ComfyUI at ${current.comfyRoot} is version ${installedVersion}, but Content Engine's managed DirectML runtime is pinned to ComfyUI ${PINNED_COMFY_VERSION}: newer ComfyUI releases (for example 0.48.2) removed the --directml backend and torch-directml 0.2.5 only supports torch 2.4.1, so the DirectML compatibility patches target only the pinned build. Open AI provider setup and click "Verify DirectML installation" (or "Install DirectML + model") — the installer moves this ${installedVersion} source and its venv aside as timestamped backups, installs the pinned ${PINNED_COMFY_VERSION} runtime and rebuilds its isolated Python environment, keeping your downloaded models.`);
       }
     }
     const endpoint = String(process.env.CONTENT_ENGINE_COMFY_BASE_URL || ENDPOINT).replace(/\/+$/, '');
