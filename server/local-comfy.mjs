@@ -230,6 +230,31 @@ export function createLocalComfyManager({ engineRoot, dataRoot }) {
     return !(await endpointReady());
   }
 
+  // "Check LTX compatibility" self-heals our own stale managed runtime: if the responding
+  // process is the managed venv ComfyUI without the extension (started before it was synced, or
+  // by an earlier app version), reclaim and relaunch it through the synced managed path. A truly
+  // external runtime is left untouched and simply reported as-is.
+  async function repairLtxCompatibility() {
+    const initial = await checkLtxCompatibility();
+    if (initial.registered) return initial;
+    if (!(await endpointReady())) return initial;
+    const backend = selectedBackend();
+    if (!installations[backend]?.available) return initial;
+    if (managed && child) {
+      await stop();
+    } else if (!(await stopOrphanedManagedComfy())) {
+      return initial;
+    }
+    try {
+      await start(backend, 'auto', { ensureLtx: true });
+    } catch (error) {
+      const failed = await checkLtxCompatibility();
+      failed.detail = error.message;
+      return failed;
+    }
+    return checkLtxCompatibility();
+  }
+
   async function requiresLtxCompatibility(videoModel) {
     if (['ltx2b', 'ltx13b'].includes(videoModel)) return true;
     const workflow = process.env.CONTENT_ENGINE_COMFY_VIDEO_WORKFLOW;
@@ -293,32 +318,38 @@ export function createLocalComfyManager({ engineRoot, dataRoot }) {
   // Concurrent start() calls share one in-flight launch instead of each spawning a
   // server that would collide on port 8188.
   let launching = null;
-  function start(backend = selectedBackend(), videoModel = 'auto') {
+  function start(backend = selectedBackend(), videoModel = 'auto', options = {}) {
     if (launching) return launching;
-    launching = startService(backend, videoModel).finally(() => { launching = null; });
+    launching = startService(backend, videoModel, options).finally(() => { launching = null; });
     return launching;
   }
 
-  async function startService(backend, videoModel) {
+  async function startService(backend, videoModel, options = {}) {
     if (!BACKENDS.has(backend)) throw new Error('Choose DirectML or CPU for the local ComfyUI backend.');
     if (!['auto', 'ltx2b', 'ltx13b', 'wan22'].includes(videoModel)) throw new Error('Unknown local video model.');
     const wan = videoModel === 'wan22';
     if (wan) backend = 'directml'; // Use the managed ComfyUI installation with an isolated CUDA torch stack.
     const videoProfile = wan || videoModel === 'ltx13b' ? videoModel : 'default';
     const ltxCompatibilityRequired = !wan && await requiresLtxCompatibility(videoModel);
+    // The manual Start button passes ensureLtx so the managed runtime is repaired/installed with
+    // our extension even though 'auto' cannot know whether an LTX production will follow.
+    const verifyLtx = ltxCompatibilityRequired || (!wan && options.ensureLtx === true);
     if (running && runningBackend === backend && runningVideoProfile === videoProfile) {
-      if (!ltxCompatibilityRequired) return state();
-      // A ComfyUI started earlier without this requirement (the manual Start button or an
-      // image-only production uses videoModel 'auto', which cannot know about the packaged LTX
-      // graph) or an adopted endpoint may be missing our extension. Verify before reusing it;
-      // otherwise stop only our own managed runtime and relaunch below, which syncs it first.
+      if (!verifyLtx) return state();
+      // A ComfyUI started earlier without this requirement (an older build, or a runtime that
+      // booted before the extension existed) or an adopted endpoint may be missing our
+      // extension. Verify before reusing it; otherwise stop only our own managed runtime and
+      // relaunch below, which syncs it first.
       const report = await checkLtxCompatibility();
       if (report.registered) return state();
       if (managed && child) {
         await stop();
       } else {
         const reclaimed = await stopOrphanedManagedComfy();
-        if (!reclaimed) throw new Error(`${report.message} Startup log: ${report.logTail.slice(-2000)}`);
+        if (!reclaimed) {
+          if (ltxCompatibilityRequired) throw new Error(`${report.message} Startup log: ${report.logTail.slice(-2000)}`);
+          return state(); // A genuine external endpoint is never killed; report it untouched.
+        }
         if (running) await stop();
       }
     } else if (child || running) {
@@ -326,11 +357,11 @@ export function createLocalComfyManager({ engineRoot, dataRoot }) {
     }
     if (await endpointReady()) {
       let reclaimed = false;
-      if (ltxCompatibilityRequired) {
+      if (verifyLtx) {
         const report = await checkLtxCompatibility();
         if (!report.registered) {
           reclaimed = await stopOrphanedManagedComfy();
-          if (!reclaimed) throw new Error(`${report.message} Startup log: ${report.logTail.slice(-2000)}`);
+          if (!reclaimed && ltxCompatibilityRequired) throw new Error(`${report.message} Startup log: ${report.logTail.slice(-2000)}`);
         }
       }
       if (!reclaimed) {
@@ -350,9 +381,11 @@ export function createLocalComfyManager({ engineRoot, dataRoot }) {
       throw new Error(`${backend === 'directml' ? 'DirectML' : 'CPU'} ComfyUI is not installed in a recognized local-services folder. Install it there, set the local installation folder, or connect an external ComfyUI endpoint.`);
     }
     const current = layout(backend, installation.root);
-    // Copy whenever this model/workflow requires our decoder. The optional user workflow
-    // path can legitimately be empty for built-in LTX 2B/13B models, which use the packaged graph.
-    await syncRequiredLtxExtension({ engineRoot, current, ltxCompatibilityRequired });
+    // Every managed DirectML/CPU runtime we launch carries the bundled extension, so the manual
+    // Start button and image-only productions leave ComfyUI ready for LTX instead of starting a
+    // runtime that can never satisfy an LTX prompt until it is restarted. The requirement flag
+    // above still controls the strict startup assertion; unrelated external graphs stay untouched.
+    await syncRequiredLtxExtension({ engineRoot, current, ltxCompatibilityRequired: !wan });
     const output = path.join(dataRoot, 'comfy-output');
     await mkdir(output, { recursive: true });
     const args = wan ? [
@@ -423,5 +456,5 @@ export function createLocalComfyManager({ engineRoot, dataRoot }) {
     }
   }
 
-  return { initialize, start, stop, state, checkLtxCompatibility };
+  return { initialize, start, stop, state, checkLtxCompatibility, repairLtxCompatibility };
 }

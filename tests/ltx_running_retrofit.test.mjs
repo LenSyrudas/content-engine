@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import net from 'node:net';
@@ -13,7 +13,10 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const FAKE_MAIN = `import json, os
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-registered = os.path.exists(os.path.join(os.getcwd(), 'custom_nodes', 'content_engine_ltx', '__init__.py'))
+# FORCE_UNREGISTERED simulates a runtime that booted before the extension existed: the file may
+# already be on disk, but ComfyUI only imports custom nodes at process startup.
+registered = os.environ.get('TEST_FAKE_COMFY_FORCE_UNREGISTERED') != '1' and os.path.exists(
+    os.path.join(os.getcwd(), 'custom_nodes', 'content_engine_ltx', '__init__.py'))
 print('Using directml with device: fake', flush=True)
 print('Device: privateuseone', flush=True)
 print('Import times for custom nodes:', flush=True)
@@ -78,18 +81,20 @@ test('an LTX start relaunches a managed ComfyUI that was started earlier without
     device: process.env.CONTENT_ENGINE_COMFY_DEVICE,
     workflow: process.env.CONTENT_ENGINE_COMFY_VIDEO_WORKFLOW,
     fakePort: process.env.TEST_FAKE_COMFY_PORT,
+    forceUnregistered: process.env.TEST_FAKE_COMFY_FORCE_UNREGISTERED,
   };
   process.env.CONTENT_ENGINE_LOCAL_SERVICES_ROOT = servicesRoot;
   process.env.CONTENT_ENGINE_COMFY_BASE_URL = 'http://127.0.0.1:8188';
   process.env.CONTENT_ENGINE_COMFY_DEVICE = 'directml';
   process.env.TEST_FAKE_COMFY_PORT = '8188';
+  process.env.TEST_FAKE_COMFY_FORCE_UNREGISTERED = '1';
   delete process.env.CONTENT_ENGINE_COMFY_VIDEO_WORKFLOW;
 
   const manager = createLocalComfyManager({ engineRoot: root, dataRoot: path.join(temporary, 'data') });
   t.after(async () => {
     await manager.stop().catch(() => {});
     for (const [key, value] of Object.entries(previous)) {
-      const name = { root: 'CONTENT_ENGINE_LOCAL_SERVICES_ROOT', endpoint: 'CONTENT_ENGINE_COMFY_BASE_URL', device: 'CONTENT_ENGINE_COMFY_DEVICE', workflow: 'CONTENT_ENGINE_COMFY_VIDEO_WORKFLOW', fakePort: 'TEST_FAKE_COMFY_PORT' }[key];
+      const name = { root: 'CONTENT_ENGINE_LOCAL_SERVICES_ROOT', endpoint: 'CONTENT_ENGINE_COMFY_BASE_URL', device: 'CONTENT_ENGINE_COMFY_DEVICE', workflow: 'CONTENT_ENGINE_COMFY_VIDEO_WORKFLOW', fakePort: 'TEST_FAKE_COMFY_PORT', forceUnregistered: 'TEST_FAKE_COMFY_FORCE_UNREGISTERED' }[key];
       if (value === undefined) delete process.env[name];
       else process.env[name] = value;
     }
@@ -98,19 +103,45 @@ test('an LTX start relaunches a managed ComfyUI that was started earlier without
 
   await manager.initialize();
   // 1. Manual Start button / image-only production: videoModel 'auto' with no custom workflow.
-  //    This cannot know the packaged LTX graph needs our decoder, so ComfyUI starts without it.
+  //    The extension is now synced on EVERY managed launch, even when no LTX workflow is known
+  //    yet, so the runtime is ready for LTX (and the Check button) without a restart.
   const first = await manager.start('directml', 'auto');
   assert.equal(first.running, true);
   assert.equal(first.managed, true, JSON.stringify(first));
+  assert.equal(existsSync(path.join(comfyRoot, 'custom_nodes', 'content_engine_ltx', '__init__.py')), true);
+  // The fake ComfyUI booted with FORCE_UNREGISTERED, simulating a runtime that started before the
+  // extension existed. A later LTX production reuses the same backend/profile, so it must verify
+  // registration, stop this managed runtime and relaunch it instead of reusing it as-is.
   assert.equal((await manager.checkLtxCompatibility()).registered, false);
-  assert.equal(existsSync(path.join(comfyRoot, 'custom_nodes', 'content_engine_ltx', '__init__.py')), false);
 
   // 2. An LTX production reuses the same backend/profile. The running runtime lacks the decoder,
   //    so it must be stopped and relaunched with the synced extension instead of reused as-is.
+  delete process.env.TEST_FAKE_COMFY_FORCE_UNREGISTERED;
   const second = await manager.start('directml', 'ltx2b');
   assert.equal(second.running, true);
   assert.equal(second.managed, true, JSON.stringify(second));
   assert.equal(existsSync(path.join(comfyRoot, 'custom_nodes', 'content_engine_ltx', '__init__.py')), true);
   const report = await manager.checkLtxCompatibility();
   assert.equal(report.registered, true, JSON.stringify(report));
+
+  // 3. "Check LTX compatibility" also self-heals an ORPHANED managed ComfyUI left behind by an
+  //    earlier app launch: its command line proves it is our managed venv Python, so it is
+  //    reclaimed and relaunched through the synced managed path.
+  await manager.stop();
+  delete process.env.TEST_FAKE_COMFY_FORCE_UNREGISTERED;
+  const venvPython = path.join(servicesRoot, 'comfyui-directml-venv', 'Scripts', 'python.exe');
+  const orphan = spawn(venvPython, ['main.py'], {
+    cwd: comfyRoot, env: { ...process.env, TEST_FAKE_COMFY_FORCE_UNREGISTERED: '1' }, stdio: 'ignore', windowsHide: true,
+  });
+  t.after(() => { if (orphan.exitCode === null) spawnSync('taskkill', ['/pid', String(orphan.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }); });
+  let orphanReady = false;
+  for (let attempt = 0; attempt < 100 && !orphanReady; attempt += 1) {
+    try { orphanReady = (await fetch('http://127.0.0.1:8188/system_stats')).ok; } catch { /* still starting */ }
+    if (!orphanReady) await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  assert.equal(orphanReady, true, 'the fake orphaned ComfyUI did not start');
+  assert.equal((await manager.checkLtxCompatibility()).registered, false, 'the orphan should report the node as missing');
+  const repaired = await manager.repairLtxCompatibility();
+  assert.equal(repaired.registered, true, JSON.stringify(repaired));
+  assert.equal(manager.state().managed, true, 'the repaired runtime should be our managed process');
 });

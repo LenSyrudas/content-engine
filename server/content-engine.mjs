@@ -982,17 +982,17 @@ export async function registerContentEngine(app, context) {
     try { res.json(await refreshLtx25Access()); }
     catch (error) { res.status(503).json({ error: error.message }); }
   });
-  // Read-only native-node registration check. This avoids requiring users to hand-run
-  // ComfyUI API/PowerShell diagnostics when our custom prompt nodes fail to register.
+  // Native-node registration check. Self-heals our own stale managed runtime (started before
+  // the extension was synced) by reclaiming and relaunching it; external runtimes are untouched.
   app.post('/api/content-engine/ltx-compatibility', async (_req, res) => {
-    try { res.json({ ...(await localComfy.checkLtxCompatibility()), localComfy: localComfy.state() }); }
+    try { res.json({ ...(await localComfy.repairLtxCompatibility()), localComfy: localComfy.state() }); }
     catch (error) { res.status(503).json({ error: error.message, localComfy: localComfy.state() }); }
   });
   app.post('/api/content-engine/local-comfy/start', async (req, res) => {
     try {
       if (anyInstallerActive()) return res.status(409).json({ error: 'Wait for the active local AI installer to finish or cancel it first.' });
       if (activeJobs.size || pendingJobs.length) return res.status(409).json({ error: 'A production is active. Wait for it to finish or cancel it before changing the local ComfyUI runtime.' });
-      await localComfy.start(req.body?.backend ? String(req.body.backend) : undefined);
+      await localComfy.start(req.body?.backend ? String(req.body.backend) : undefined, 'auto', { ensureLtx: true });
       res.json(providerConfiguration());
     } catch (error) {
       res.status(400).json({ error: error.message, localComfy: localComfy.state() });
