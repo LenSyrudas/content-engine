@@ -30,6 +30,13 @@ export function vramProfileArgs(profile, existingArgs = []) {
   return plan.filter((flag) => !current.includes(flag) && !(modeTaken && VRAM_MODES.has(flag)));
 }
 
+export async function syncRequiredLtxExtension({ engineRoot, current, ltxCompatibilityRequired }) {
+  if (!ltxCompatibilityRequired) return null;
+  const target = path.join(current.comfyRoot, 'custom_nodes', 'content_engine_ltx');
+  await cp(path.join(engineRoot, 'comfy_extensions', 'content_engine_ltx'), target, { recursive: true, force: true });
+  return target;
+}
+
 export function createLocalComfyManager({ engineRoot, dataRoot }) {
   let child = null;
   let runningBackend = null;
@@ -238,9 +245,9 @@ export function createLocalComfyManager({ engineRoot, dataRoot }) {
       throw new Error(`${backend === 'directml' ? 'DirectML' : 'CPU'} ComfyUI is not installed in a recognized local-services folder. Install it there, set the local installation folder, or connect an external ComfyUI endpoint.`);
     }
     const current = layout(backend, installation.root);
-    if (!wan && process.env.CONTENT_ENGINE_COMFY_VIDEO_WORKFLOW) {
-      await cp(path.join(engineRoot, 'comfy_extensions', 'content_engine_ltx'), path.join(current.comfyRoot, 'custom_nodes', 'content_engine_ltx'), { recursive: true, force: true });
-    }
+    // Copy whenever this model/workflow requires our decoder. The optional user workflow
+    // path can legitimately be empty for built-in LTX 2B/13B models, which use the packaged graph.
+    await syncRequiredLtxExtension({ engineRoot, current, ltxCompatibilityRequired });
     const output = path.join(dataRoot, 'comfy-output');
     await mkdir(output, { recursive: true });
     const args = wan ? [

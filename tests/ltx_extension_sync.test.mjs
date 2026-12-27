@@ -1,0 +1,43 @@
+import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { test } from 'node:test';
+import { syncRequiredLtxExtension } from '../server/local-comfy.mjs';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+test('built-in LTX models install the companion extension even with no custom workflow setting', async (t) => {
+  const temporary = await mkdtemp(path.join(root, 'diagnostics', 'ltx-extension-sync-'));
+  t.after(() => rm(temporary, { recursive: true, force: true }));
+  const engineRoot = path.join(temporary, 'engine');
+  const comfyRoot = path.join(temporary, 'services', 'ComfyUI-DirectML');
+  const source = path.join(engineRoot, 'comfy_extensions', 'content_engine_ltx');
+  await mkdir(path.join(source, 'distilled'), { recursive: true });
+  await writeFile(path.join(source, '__init__.py',), '# companion nodes\n');
+  await writeFile(path.join(source, 'distilled.py'), '# distilled companion nodes\n');
+
+  const installed = await syncRequiredLtxExtension({
+    engineRoot,
+    current: { comfyRoot },
+    ltxCompatibilityRequired: true,
+  });
+  assert.equal(installed, path.join(comfyRoot, 'custom_nodes', 'content_engine_ltx'));
+  assert.equal(await readFile(path.join(installed, '__init__.py'), 'utf8'), '# companion nodes\n');
+  assert.equal(await readFile(path.join(installed, 'distilled.py'), 'utf8'), '# distilled companion nodes\n');
+});
+
+test('unrelated custom workflows do not install the companion extension', async (t) => {
+  const temporary = await mkdtemp(path.join(root, 'diagnostics', 'ltx-extension-noop-'));
+  t.after(() => rm(temporary, { recursive: true, force: true }));
+  const engineRoot = path.join(temporary, 'engine');
+  const comfyRoot = path.join(temporary, 'services', 'ComfyUI-DirectML');
+  const skipped = await syncRequiredLtxExtension({
+    engineRoot,
+    current: { comfyRoot },
+    ltxCompatibilityRequired: false,
+  });
+  assert.equal(skipped, null);
+  assert.equal(existsSync(path.join(comfyRoot, 'custom_nodes', 'content_engine_ltx')), false);
+});
