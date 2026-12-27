@@ -6,7 +6,8 @@
 - `npm run test:node` — the curated offline Node suites (no GPU, no live/local model
   services, no multi-GB installs, no remote providers). In order:
   `autopilot_controls.mjs`, `managed_free_services.mjs`, `content_engine_integration.mjs`,
-  `autonomous_workflow.mjs`, `review_workflow.mjs`, `regeneration_correctness.mjs`, `studio_assets.mjs`,
+  `autonomous_workflow.mjs`, `review_workflow.mjs`, `regeneration_correctness.mjs`,
+  `shot_review_workflow.mjs`, `studio_assets.mjs`,
   `reliability_workflow.mjs`, `delivery_workflow.mjs`, `custom_duration.mjs`,
   `editorial_retiming.mjs`, `ai_content_workflow.mjs`, `local_ai_workflow.mjs`,
   `free_local_provider_workflow.mjs`, then `node --test tests/vram_profile.test.mjs`,
@@ -40,7 +41,10 @@ downloads, GPU runtimes, or long soaks — they stay runnable individually:
 - `studio_soak_runner.mjs`, `native_acceptance_campaign.mjs`,
   `disk_pressure_acceptance.mjs` — campaigns/soaks requiring `--run-root`, hours long.
 - `desktop_smoke.mjs` (has its own `npm run desktop:test`), `dev_smoke.mjs` (starts the
-  Vite dev server).
+  Vite dev server). For the real completed-shot theater interaction, additionally set
+  `CONTENT_ENGINE_DESKTOP_CONTENT_SMOKE=1`, `CONTENT_ENGINE_DESKTOP_REVIEW_SMOKE=1`, and
+  `CONTENT_ENGINE_DESKTOP_SMOKE_DURATION=1`; it opens a native clip, accepts the shot, and
+  requires the UI to reach Picture review complete with no browser errors.
 - `managed_local_runtime.mjs`, `managed_studio_*.py`, `managed_*_acceptance.py` —
   managed-service acceptance suites with real installs/renders.
 - `autopilot.mjs` — unbounded continuous-production run.

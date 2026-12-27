@@ -10,7 +10,7 @@ const CHECKS = [
 ];
 const DEFAULT_DECLARATIONS = { intendedUse: 'Client and public distribution', aiDisclosure: 'ai-assisted', assetTalentConsent: false, rightsReviewStatus: 'pending' };
 
-export default function DeliveryStudio({ project, setProject }) {
+export default function DeliveryStudio({ project, setProject, onOpenReview }) {
   const current = project.media?.delivery || project.package?.deliverySettings || {};
   const [preset, setPreset] = useState(current.preset || 'social');
   const [picture, setPicture] = useState(current.picture || 'clean');
@@ -77,6 +77,7 @@ export default function DeliveryStudio({ project, setProject }) {
 
   const delivery = project.media?.delivery;
   const approved = Boolean(project.studioApproval?.approvedAt);
+  const reviewSummary = project.reviewSummary || { total: 0, accepted: 0, unreviewed: 0, rejected: 0, ready: false };
   const audio = project.media?.audio;
   return <div className="delivery-studio">
     <div className="delivery-intro"><div><small>STUDIO DELIVERY</small><h3>Finish once. Deliver with a documented release.</h3><p>Export from the preserved branded or clean master. Clean picture is rendered from unbranded scene plates—not covered up afterward.</p></div><ShieldCheck size={38} /></div>
@@ -100,9 +101,11 @@ export default function DeliveryStudio({ project, setProject }) {
         <label>Rights review<select value={declarations.rightsReviewStatus} onChange={(event) => setDeclarations((value) => ({ ...value, rightsReviewStatus: event.target.value }))}><option value="pending">Pending</option><option value="reviewed">Reviewed by authorized person</option></select></label>
       </div>
       <label className="ducking-control"><input type="checkbox" checked={declarations.assetTalentConsent} onChange={(event) => setDeclarations((value) => ({ ...value, assetTalentConsent: event.target.checked }))} /> Required asset licenses and talent/voice consents have been obtained and verified</label>
-      <div className="release-checklist">{CHECKS.map(([key, label]) => <label key={key}><input type="checkbox" checked={Boolean(checklist[key])} onChange={(event) => setChecklist((value) => ({ ...value, [key]: event.target.checked }))} /> {label}</label>)}</div>
+      {!reviewSummary.ready && <div className="delivery-note">Shot picture review: {reviewSummary.accepted} / {reviewSummary.total} accepted{reviewSummary.rejected ? ` · ${reviewSummary.rejected} rejected` : ''}. <a href="#" onClick={(event) => { event.preventDefault(); onOpenReview?.(); }}>Open the completed-shot review theater</a> to accept every current shot before picture release.</div>}
+      <div className="release-checklist">{CHECKS.map(([key, label]) => <label key={key}><input type="checkbox" disabled={key === 'picture' && !reviewSummary.ready} checked={Boolean(checklist[key])} onChange={(event) => setChecklist((value) => ({ ...value, [key]: event.target.checked }))} /> {label}{key === 'picture' && !reviewSummary.ready ? ' — accept every shot first' : ''}</label>)}</div>
       <label>Approver name<input value={approver} maxLength={160} onChange={(event) => setApprover(event.target.value)} placeholder="Authorized producer or client representative" /></label>
-      <button className="secondary-button" disabled={busy} onClick={approveRelease}><ShieldCheck size={15} /> Record human studio approval</button>
+
+      <button className="secondary-button" disabled={busy || !reviewSummary.ready} onClick={approveRelease}><ShieldCheck size={15} /> Record human studio approval</button>
       {approved && <div className="delivery-ready"><span><Check size={15} /> Approved by {project.studioApproval.approver} · {new Date(project.studioApproval.approvedAt).toLocaleString()}</span></div>}
     </section>
 

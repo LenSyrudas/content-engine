@@ -327,6 +327,42 @@ async function runSmokeTest() {
     }
     console.log(`Content Engine smoke: generation finished with ${JSON.stringify(result.contentGeneration)}.`);
   }
+  if (process.env.CONTENT_ENGINE_DESKTOP_REVIEW_SMOKE === '1') {
+    console.log('Content Engine smoke: exercising the completed-shot review theater.');
+    await mainWindow.loadURL(`http://127.0.0.1:${apiPort}`);
+    result.reviewTheater = await mainWindow.webContents.executeJavaScript(`(async () => {
+      for (let attempt = 0; attempt < 100; attempt += 1) {
+        const recent = document.querySelector('.production-open');
+        if (recent) { recent.click(); break; }
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      for (let attempt = 0; attempt < 100; attempt += 1) {
+        const tab = [...document.querySelectorAll('[role="tab"]')].find((button) => button.textContent.trim() === 'Shot review');
+        if (tab) { tab.click(); break; }
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      for (let attempt = 0; attempt < 100 && !document.querySelector('.review-theater video'); attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      const video = document.querySelector('.review-theater video');
+      if (!video || !video.src.includes('/clips/')) throw new Error('Completed shot video did not render in the review theater.');
+      const accept = [...document.querySelectorAll('button')].find((button) => button.textContent.includes('Accept shot'));
+      if (!accept) throw new Error('Accept shot control is missing.');
+      accept.click();
+      for (let attempt = 0; attempt < 100; attempt += 1) {
+        if (document.querySelector('.review-readiness')?.textContent.includes('Picture review complete')) break;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      return {
+        visible: Boolean(document.querySelector('.review-theater')),
+        nativeClipPlayback: video.src,
+        readiness: document.querySelector('.review-readiness')?.textContent || '',
+        complete: document.querySelector('.review-readiness')?.textContent.includes('Picture review complete') || false,
+      };
+    })()`);
+    if (!result.reviewTheater.complete) throw new Error(`Desktop shot review failed: ${JSON.stringify(result.reviewTheater)}`);
+  }
   if (process.env.CONTENT_ENGINE_DESKTOP_AUTONOMOUS_SMOKE === '1') {
     await mainWindow.loadURL(`http://127.0.0.1:${apiPort}`);
     result.autonomousResultVisible = await mainWindow.webContents.executeJavaScript(`(async () => {

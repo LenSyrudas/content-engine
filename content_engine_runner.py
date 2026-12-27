@@ -30,7 +30,12 @@ def main() -> int:
             if "--shots" in sys.argv:
                 value = sys.argv[sys.argv.index("--shots") + 1]
                 selected = {int(item) - 1 for item in value.split(",") if item.strip()}
-            result = engine.render(root, spec, package, selected, "--resume" in sys.argv)
+            if "--select-take" in sys.argv:
+                value = sys.argv[sys.argv.index("--select-take") + 1]
+                shot_number, take_number = (int(part) for part in value.split(":", 1))
+                result = engine.select_take(root, spec, package, shot_number, take_number, selected)
+            else:
+                result = engine.render(root, spec, package, selected, "--resume" in sys.argv)
         else:
             result = engine.run(root, spec, "--resume" in sys.argv)
         result["elapsedSeconds"] = round(time.monotonic() - started, 2)

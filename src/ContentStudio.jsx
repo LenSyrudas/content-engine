@@ -7,6 +7,7 @@ import {
 import AudioStudio from './AudioStudio.jsx';
 import AssetBrandStudio from './AssetBrandStudio.jsx';
 import DeliveryStudio from './DeliveryStudio.jsx';
+import ShotReviewTheater from './ShotReviewTheater.jsx';
 import ErrorBoundary from './ErrorBoundary.jsx';
 import ProviderStudio from './ProviderStudio.jsx';
 
@@ -720,10 +721,14 @@ export default function ContentStudio({ health }) {
         {(complete || failedState || project?.status === 'awaiting-approval') && draftPackage && <section className="delivery-section">
           <div className="delivery-header"><div><span className="step-number">02</span><h2>{complete ? 'Revise production' : failedState ? 'Retry production' : 'Approve storyboard'}</h2></div><span>{production.generationMode}</span></div>
           <div className="delivery-tabs" role="tablist">
-            {[['shots', 'Shot direction', Camera], ['script', 'Screenplay', PenLine], ['post', 'Post copy', Copy], ['sound', 'Sound', Music2], ...(complete ? [['delivery', 'Studio delivery', Download]] : [])].map(([id, label, Icon]) => <button role="tab" aria-selected={tab === id} className={tab === id ? 'active' : ''} key={id} onClick={() => setTab(id)}><Icon size={15} />{label}</button>)}
+            {[['shots', 'Shot direction', Camera], ...(complete ? [['review', 'Shot review', Check]] : []), ['script', 'Screenplay', PenLine], ['post', 'Post copy', Copy], ['sound', 'Sound', Music2], ...(complete ? [['delivery', 'Studio delivery', Download]] : [])].map(([id, label, Icon]) => <button role="tab" aria-selected={tab === id} className={tab === id ? 'active' : ''} key={id} onClick={() => setTab(id)}><Icon size={15} />{label}</button>)}
           </div>
           <ErrorBoundary key={tab}>
           <div className="delivery-content">
+            {tab === 'review' && complete && <ShotReviewTheater project={project} onProjectChange={setProject} onError={setError} onSelectForRetake={(number) => {
+              setSelectedShots((current) => current.includes(number) ? current : [...current, number]);
+              setTab('shots');
+            }} />}
             {tab === 'shots' && <div className="shot-list editable-shots">{draftPackage.shots.map((shot, index) => {
               const wan = project.spec.videoModel === 'wan22' && project.spec.videoProvider === 'comfy' && project.spec.videoMode === 'ai-video';
               const linked = wan && index > 0 && !shot.reference_asset && shot.continuity_mode?.startsWith('previous');
@@ -763,7 +768,7 @@ export default function ContentStudio({ health }) {
             {tab === 'script' && <div className="script-view"><div><small>LOGLINE</small><p>{production.logline}</p></div>{(production.shots || []).map((shot) => <div className="script-scene" key={shot.number}><small>SCENE {shot.number} · {shot.supporting_text}</small><h3>{shot.headline}</h3><p>{shot.voiceover}</p></div>)}<a className="text-download" href={`/api/content-projects/${project.id}/screenplay`}><Download size={14} /> Download screenplay</a></div>}
             {tab === 'post' && <div className="post-copy-view"><div className="post-copy-actions"><span>Ready for your channel</span><button className="secondary-button" onClick={copyPost}>{copied ? <Check size={15} /> : <Copy size={15} />}{copied ? 'Copied' : 'Copy post'}</button></div><p>{production.script?.caption}</p><strong>{production.script?.cta}</strong><div className="hashtags">{(production.script?.hashtags || []).map((tag) => <span key={tag}>{tag}</span>)}</div></div>}
             {tab === 'sound' && <AudioStudio production={production} project={project} engine={engine} settings={audioSettings} setSettings={updateAudioSettings} uploadAudio={uploadAudio} remixAudio={remixAudio} busy={busy} complete={complete} rightsConfirmed={audioRightsConfirmed} setRightsConfirmed={setAudioRightsConfirmed} />}
-            {tab === 'delivery' && complete && <DeliveryStudio project={project} setProject={setProject} />}
+            {tab === 'delivery' && complete && <DeliveryStudio project={project} setProject={setProject} onOpenReview={() => setTab('review')} />}
           </div>
           </ErrorBoundary>
           {versions.length > 0 && <div className="version-history"><span>VERSION HISTORY</span>{versions.map((version) => <button key={version.id} onClick={() => restoreVersion(version.id)}>{version.reason}<small>{new Date(version.createdAt).toLocaleString()} · Restore</small></button>)}</div>}

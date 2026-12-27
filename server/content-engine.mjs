@@ -311,6 +311,46 @@ export async function registerContentEngine(app, context) {
     }
   }
 
+  function shotReviewSummary(project) {
+    const total = Array.isArray(project.package?.shots) ? project.package.shots.length : 0;
+    let accepted = 0;
+    let rejected = 0;
+    for (let number = 1; number <= total; number += 1) {
+      const status = project.shotReviews?.[number]?.status || 'unreviewed';
+      if (status === 'accepted') accepted += 1;
+      if (status === 'rejected') rejected += 1;
+    }
+    return { total, accepted, rejected, unreviewed: total - accepted - rejected, ready: total > 0 && accepted === total };
+  }
+
+  async function assertApprovedShotReviews(project) {
+    const root = path.join(projectsRoot, project.id);
+    const total = Array.isArray(project.package?.shots) ? project.package.shots.length : 0;
+    const unreviewed = [];
+    const rejected = [];
+    for (let number = 1; number <= total; number += 1) {
+      const review = project.shotReviews?.[number];
+      if (review?.status === 'rejected') rejected.push(number);
+      else if (review?.status !== 'accepted') unreviewed.push(number);
+    }
+    if (unreviewed.length || rejected.length || !total) {
+      const details = [
+        unreviewed.length ? `unreviewed: ${unreviewed.join(', ')}` : '',
+        rejected.length ? `rejected: ${rejected.join(', ')}` : '',
+      ].filter(Boolean).join('; ');
+      throw new Error(`Every shot must be reviewed and accepted before picture release. ${details || 'No completed shots were found'}.`);
+    }
+    for (let number = 1; number <= total; number += 1) {
+      const review = project.shotReviews[number];
+      const base = `shot-${String(number).padStart(2, '0')}.mp4`;
+      const branded = await hashFile(path.join(root, 'clips', base));
+      const clean = await hashFile(path.join(root, 'clips', 'clean', base));
+      if (branded !== review.clipSha256 || clean !== review.cleanClipSha256) {
+        throw new Error(`Shot ${number} changed after it was accepted. Review and accept the current clip again before release.`);
+      }
+    }
+  }
+
   function publicProject(project) {
     const complete = project.status === 'completed';
     return {
@@ -327,6 +367,8 @@ export async function registerContentEngine(app, context) {
       media: project.media || null,
       declarations: project.declarations || { intendedUse: 'Unspecified — review before distribution', aiDisclosure: 'ai-assisted', assetTalentConsent: false, rightsReviewStatus: 'pending' },
       studioApproval: project.studioApproval || null,
+      shotReviews: project.shotReviews || {},
+      reviewSummary: shotReviewSummary(project),
       videoUrl: complete ? `/api/content-projects/${project.id}/video` : null,
       smoothUrl: complete && project.media?.smoothPlayback ? `/api/content-projects/${project.id}/smooth` : null,
       posterUrl: complete ? `/api/content-projects/${project.id}/poster` : null,
@@ -374,6 +416,17 @@ export async function registerContentEngine(app, context) {
     return shots;
   }
 
+  function resetShotReviews(project, numbers) {
+    project.shotReviews = { ...(project.shotReviews || {}) };
+    for (const number of numbers) {
+      const previous = project.shotReviews[number] || {};
+      project.shotReviews[number] = {
+        ...previous, status: 'unreviewed', reviewedAt: null,
+        clipSha256: null, cleanClipSha256: null,
+      };
+    }
+  }
+
   // Shared by the enqueue preflight and the re-check right before the renderer spawns.
   async function assertWorkspaceFree(project) {
     const filesystem = await statfs(projectsRoot);
@@ -383,7 +436,7 @@ export async function registerContentEngine(app, context) {
     if (!Number.isSafeInteger(required) || free < required) throw new Error(`This production needs an estimated ${Math.ceil(required / 1024 ** 3)} GB of free workspace; ${Math.floor(free / 1024 ** 3)} GB is available. Free space or choose a shorter production. This conservative allowance covers frames, checkpoints, audio, and both masters.`);
   }
 
-  async function startProject(project, phase = 'auto', shotNumbers = [], resume = false) {
+  async function startProject(project, phase = 'auto', shotNumbers = [], resume = false, takeSelection = null) {
     if (activeJobs.has(project.id) || startingProjects.has(project.id) || pendingJobs.some((job) => job.project.id === project.id)) return;
     // Reserve synchronously before any await: two rapid approve/retry clicks can
     // otherwise both pass the guard above and enqueue two renders of one project.
@@ -397,12 +450,16 @@ export async function registerContentEngine(app, context) {
         await saveProject(project);
         return;
       }
-      project.operation = { phase, shotNumbers };
+      project.operation = { phase, shotNumbers, ...(takeSelection ? { takeSelection } : {}) };
+      if (phase === 'render' && !resume) {
+        const affected = shotNumbers.length ? shotNumbers : (project.package?.shots || []).map((shot) => shot.number);
+        resetShotReviews(project, affected);
+      }
       if (['render', 'audio', 'finish'].includes(phase)) await invalidateStudioApproval(project);
       project.status = 'running';
       project.queueState = 'queued';
       project.progress = { stage: 'queue', percent: 0, message: pendingJobs.length ? `Queued behind ${pendingJobs.length} production${pendingJobs.length === 1 ? '' : 's'}` : 'Preparing production…' };
-      pendingJobs.push({ project, phase, shotNumbers, resume });
+      pendingJobs.push({ project, phase, shotNumbers, resume, takeSelection });
       await saveProject(project);
       pumpQueue();
     } finally {
@@ -455,7 +512,7 @@ export async function registerContentEngine(app, context) {
     await localComfy.start(undefined, ['ltx23', 'ltx25'].includes(spec.videoModel) ? 'auto' : spec.videoModel);
   }
 
-  async function runJob({ project, phase, shotNumbers, resume }) {
+  async function runJob({ project, phase, shotNumbers, resume, takeSelection }) {
     const projectDir = path.join(projectsRoot, project.id);
     activeJobs.set(project.id, null);
     activeJobSpecs.set(project.id, project.spec || {});
@@ -484,6 +541,7 @@ export async function registerContentEngine(app, context) {
     }
     const args = [path.join(engineRoot, 'content_engine_runner.py'), projectDir, `--${phase}`];
     if (shotNumbers.length) args.push('--shots', shotNumbers.join(','));
+    if (takeSelection) args.push('--select-take', `${takeSelection.shotNumber}:${takeSelection.takeNumber}`);
     if (resume) args.push('--resume');
     // The disk can fill while the production waits in the queue: re-check with the same
     // estimate right before the renderer spawns and fail fast instead of dying mid-render.
@@ -609,7 +667,11 @@ export async function registerContentEngine(app, context) {
     if (omitted.length) {
       throw new Error(`Picture-affecting edits also require shot ${omitted.join(', ')}. Select every edited picture shot, or revert those edits before regenerating. Voiceover-only edits do not require picture selection.`);
     }
-    const expanded = new Set(requestedSet);
+    return continuityClosure(candidate, requestedSet, spec);
+  }
+
+  function continuityClosure(candidate, requested, spec = {}) {
+    const expanded = new Set(requested);
     // Repeat to a fixed point: each regenerated previous-frame/keyframe reference can
     // invalidate the next shot. An automatic first-shot anchor similarly affects all
     // later shots that explicitly use it.
@@ -651,7 +713,7 @@ export async function registerContentEngine(app, context) {
     const id = randomUUID();
     const versionRoot = path.join(root, 'versions', id);
     await mkdir(versionRoot, { recursive: true });
-    const record = { id, reason, createdAt: new Date().toISOString(), package: project.package, media: project.media || null, spec: project.spec };
+    const record = { id, reason, createdAt: new Date().toISOString(), package: project.package, media: project.media || null, spec: project.spec, shotReviews: project.shotReviews || {} };
     await writeFile(path.join(versionRoot, 'version.json'), JSON.stringify(record, null, 2));
     for (const name of ['frames', 'clips', 'inputs', 'delivery', 'master.mp4', 'smooth-master.mp4', 'clean-master.mp4', 'poster.jpg', 'original-score.wav', 'captions.srt', 'mixed-audio.wav', 'spec.json', 'autonomous-brief.json', 'provenance.json', 'continuity-report.json', 'content-machine.json', 'post-copy.txt', 'screenplay.txt']) {
       const source = path.join(root, name);
@@ -1079,7 +1141,10 @@ export async function registerContentEngine(app, context) {
           spec.smoothPlayback = req.body.smoothPlayback ?? false;
           if (typeof spec.smoothPlayback !== 'boolean') return res.status(400).json({ error: 'Smooth playback must be true or false.' });
           if (typeof spec.autoRetake !== 'boolean') return res.status(400).json({ error: 'Automatic retakes must be true or false.' });
-          spec.visionModel = spec.autoRetake ? visionModel : '';
+          if (req.body.visionModel !== undefined && typeof req.body.visionModel !== 'string') return res.status(400).json({ error: 'The optional local vision reviewer must be a model name or an empty string.' });
+          const requestedVision = req.body.visionModel?.trim();
+          if (requestedVision && !availableModels.includes(requestedVision)) return res.status(400).json({ error: 'Select an installed local vision model, or leave it empty for motion-only review.' });
+          spec.visionModel = spec.autoRetake ? (requestedVision ?? visionModel) : '';
           if (spec.prompt.split(/^\s*CUT\s*:\s*/im).filter(part => part.trim()).length > spec.duration) {
             return res.status(400).json({ error: 'Allow at least one second per CUT scene.' });
           }
@@ -1214,6 +1279,7 @@ export async function registerContentEngine(app, context) {
       project.package = record.package;
       project.media = record.media;
       project.spec = record.spec || project.spec;
+      project.shotReviews = record.shotReviews || {};
       project.studioApproval = null;
       if (project.package) delete project.package.studioRelease;
       project.status = record.media ? 'completed' : 'awaiting-approval';
@@ -1283,6 +1349,57 @@ export async function registerContentEngine(app, context) {
     res.status(202).json(publicProject(project));
   });
 
+  app.post('/api/content-projects/:id/shots/:number/takes/:take/select', async (req, res) => {
+    const project = await readProject(req.params.id);
+    const shotNumber = Number(req.params.number);
+    const takeNumber = Number(req.params.take);
+    if (!project?.package || project.status !== 'completed') return res.status(409).json({ error: 'Finish the production before selecting another take.' });
+    const review = project.media?.qualityReviews?.find((item) => item.shot === shotNumber);
+    const take = review?.takes?.find((item) => item.take === takeNumber);
+    if (!review || !take) return res.status(404).json({ error: 'Production take not found.' });
+    if (review.selectedTake === takeNumber) return res.status(409).json({ error: `Take ${takeNumber} is already selected for shot ${shotNumber}.` });
+    const base = `shot-${String(shotNumber).padStart(2, '0')}-take-${takeNumber}`;
+    const source = path.join(projectsRoot, project.id, 'clips', 'clean', `${base}.mp4`);
+    const record = path.join(projectsRoot, project.id, 'clips', 'clean', `${base}.json`);
+    if (!existsSync(source) || !existsSync(record)) return res.status(409).json({ error: 'The selected take or its verification record is missing.' });
+    const affected = continuityClosure(project.package, [shotNumber], project.spec);
+    await createVersion(project, `Before selecting shot ${shotNumber} take ${takeNumber}`);
+    runSafely(() => startProject(project, 'render', affected, false, { shotNumber, takeNumber }), { productionId: project.id, shot: shotNumber, take: takeNumber });
+    res.status(202).json(publicProject(project));
+  });
+
+  app.put('/api/content-projects/:id/shots/:number/review', async (req, res) => {
+    const project = await readProject(req.params.id);
+    const number = Number(req.params.number);
+    if (!project?.package || project.status !== 'completed') return res.status(409).json({ error: 'Finish the production before reviewing its shots.' });
+    if (!Number.isInteger(number) || number < 1 || number > project.package.shots.length) return res.status(404).json({ error: 'Production shot not found.' });
+    const status = String(req.body?.status || 'unreviewed');
+    if (!['unreviewed', 'accepted', 'rejected'].includes(status)) return res.status(400).json({ error: 'Choose unreviewed, accepted, or rejected.' });
+    const base = `shot-${String(number).padStart(2, '0')}.mp4`;
+    const root = path.join(projectsRoot, project.id);
+    const brandedPath = path.join(root, 'clips', base);
+    const cleanPath = path.join(root, 'clips', 'clean', base);
+    if (!existsSync(brandedPath) || !existsSync(cleanPath)) return res.status(409).json({ error: `Shot ${number} does not have both completed picture variants.` });
+    const previous = project.shotReviews?.[number] || {};
+    const clipSha256 = status === 'unreviewed' ? null : await hashFile(brandedPath);
+    const cleanClipSha256 = status === 'unreviewed' ? null : await hashFile(cleanPath);
+    const defectTags = Array.isArray(req.body?.defectTags)
+      ? req.body.defectTags.filter((tag) => typeof tag === 'string').map((tag) => tag.trim().slice(0, 80)).filter(Boolean).slice(0, 12)
+      : [];
+    project.shotReviews = { ...(project.shotReviews || {}) };
+    project.shotReviews[number] = {
+      status,
+      note: String(req.body?.note || '').slice(0, 2000),
+      defectTags,
+      reviewedAt: status === 'unreviewed' ? null : new Date().toISOString(),
+      clipSha256,
+      cleanClipSha256,
+    };
+    if (previous.status && previous.status !== status) await invalidateStudioApproval(project);
+    await saveProject(project);
+    res.json(publicProject(project));
+  });
+
   app.post('/api/content-projects/:id/studio-release', async (req, res) => {
     const project = await readProject(req.params.id);
     if (!project?.package || project.status !== 'completed') return res.status(409).json({ error: 'Finish a master before recording studio approval.' });
@@ -1299,6 +1416,7 @@ export async function registerContentEngine(app, context) {
       if (!declarations.intendedUse || !['ai-generated', 'ai-assisted', 'no-generative-ai'].includes(declarations.aiDisclosure)) return res.status(400).json({ error: 'Declare the intended use and accurate AI disclosure.' });
       if (!declarations.assetTalentConsent || declarations.rightsReviewStatus !== 'reviewed') return res.status(400).json({ error: 'Rights, licenses, and talent/voice consent must be reviewed before release.' });
       if (!approver || requiredChecks.some((key) => !checklist[key])) return res.status(400).json({ error: 'An authorized approver must complete picture, sound, accessibility, rights/consent, and legal review.' });
+      await assertApprovedShotReviews(project);
       const root = path.join(projectsRoot, project.id);
       const artifactSha256 = Object.fromEntries(await Promise.all([
         ['master', 'master.mp4'],
@@ -1436,7 +1554,7 @@ export async function registerContentEngine(app, context) {
     if (!project || !['failed', 'cancelled'].includes(project.status)) return res.status(409).json({ error: 'Only failed or cancelled productions can be retried.' });
     if (activeJobs.has(project.id)) return res.status(409).json({ error: 'The previous run is still stopping. Retry again when cancellation finishes.' });
     const operation = project.operation || { phase: project.package ? 'render' : 'auto', shotNumbers: [] };
-    await startProject(project, operation.phase, operation.shotNumbers || [], true);
+    await startProject(project, operation.phase, operation.shotNumbers || [], true, operation.takeSelection || null);
     res.status(202).json(publicProject(project));
   });
 
@@ -1502,6 +1620,23 @@ export async function registerContentEngine(app, context) {
     sendAsset(res, target);
   });
 
+  // Native alternate takes carry their own completion/review records. Keep them out of
+  // the generic shot route, which deliberately only serves the selected completed clip.
+  app.get('/api/content-projects/:id/takes/:file', async (req, res) => {
+    const match = /^shot-(\d+)-take-(\d+)\.mp4$/.exec(String(req.params.file));
+    const project = match ? await readProject(req.params.id) : null;
+    if (!match || !project || project.status !== 'completed') return res.status(404).json({ error: 'Production take not found.' });
+    const shot = Number(match[1]);
+    const take = Number(match[2]);
+    const review = project.media?.qualityReviews?.find((item) => item.shot === shot);
+    if (!review?.takes?.some((item) => item.take === take)) return res.status(404).json({ error: 'Production take review not found.' });
+    const base = `shot-${String(shot).padStart(2, '0')}-take-${take}`;
+    const target = path.join(projectsRoot, project.id, 'clips', 'clean', `${base}.mp4`);
+    const record = path.join(projectsRoot, project.id, 'clips', 'clean', `${base}.json`);
+    if (!existsSync(target) || !existsSync(record)) return res.status(404).json({ error: 'Production take is not complete.' });
+    sendAsset(res, target);
+  });
+
   // Per-shot clips are served only when their completion marker exists: a visible
   // .mp4 can still be a partial .rendering rename in progress.
   const sendShotClip = async (req, res, folder) => {
@@ -1551,7 +1686,7 @@ export async function registerContentEngine(app, context) {
         const project = await readProject(entry.name);
         if (project?.status === 'running') {
           const operation = project.operation || { phase: project.package ? 'render' : 'auto', shotNumbers: [] };
-          await startProject(project, operation.phase, operation.shotNumbers || [], true);
+          await startProject(project, operation.phase, operation.shotNumbers || [], true, operation.takeSelection || null);
         }
       } catch (error) {
         // One unreadable production must not keep the whole app from starting.

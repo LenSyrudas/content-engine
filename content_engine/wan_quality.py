@@ -213,7 +213,10 @@ def choose_take(ffmpeg, spec, shot, target: Path, checkpoint: Path, direction, r
             temp = record.with_suffix(".tmp")
             temp.write_text(json.dumps({"key": key, "bytes": take.stat().st_size, "details": details, "review": review}), encoding="utf-8")
             temp.replace(record)
-        reviews.append({**review, "take": index + 1, "seed": seed, "file": take.name})
+        reviews.append({
+            **review, "take": index + 1, "seed": seed, "file": take.name,
+            "directionSha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
+        })
         candidates.append((take, details, prompt))
         if not review["retry"]:
             break

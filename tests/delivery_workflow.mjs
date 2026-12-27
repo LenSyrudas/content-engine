@@ -31,6 +31,14 @@ async function waitFor(id, expected = 'completed') {
 }
 
 async function exportDelivery(id, delivery) {
+  const current = await (await fetch(`${api}/api/content-projects/${id}`)).json();
+  for (const shot of current.package.shots) {
+    const reviewed = await fetch(`${api}/api/content-projects/${id}/shots/${shot.number}/review`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status: 'accepted', note: 'Technical acceptance: current branded and clean clips inspected.', defectTags: [] }),
+    });
+    if (!reviewed.ok) throw new Error(await reviewed.text());
+  }
   const approval = await fetch(`${api}/api/content-projects/${id}/studio-release`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -71,6 +79,17 @@ try {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ delivery: { preset: 'social' } }),
   });
   if (unapproved.status !== 409) throw new Error('Delivery export bypassed the human release gate.');
+  const unreviewedRelease = await fetch(`${api}/api/content-projects/${project.id}/studio-release`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      approver: 'Studio acceptance reviewer',
+      declarations: { intendedUse: 'Technical acceptance only', aiDisclosure: 'ai-assisted', assetTalentConsent: true, rightsReviewStatus: 'reviewed' },
+      checklist: { picture: true, sound: true, accessibility: true, rightsConsent: true, legal: true },
+    }),
+  });
+  if (unreviewedRelease.status !== 400 || !(await unreviewedRelease.text()).includes('Every shot must be reviewed and accepted')) {
+    throw new Error('The release gate accepted unreviewed picture shots.');
+  }
 
   project = await exportDelivery(project.id, { preset: 'social', picture: 'clean', resolution: 'source', captions: 'burned' });
   if (project.media.delivery.width !== 1280 || project.media.delivery.height !== 720 || project.media.delivery.captions !== 'burned') throw new Error('Social delivery metadata is incorrect.');

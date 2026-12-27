@@ -546,6 +546,59 @@ a.shot-strip-cell:hover { border-color: var(--studio-gold); }
 .delivery-file-links a, .restore-backup { display: inline-flex; align-items: center; gap: 5px; color: #929aa6; font-size: 9px; cursor: pointer; }
 .restore-backup input { display: none; }
 
+.review-theater { display: flex; flex-direction: column; gap: 17px; }
+.review-theater-header, .review-shot-heading, .review-decision-row, .frame-controls, .take-compare-controls { display: flex; align-items: center; justify-content: space-between; gap: 15px; }
+.review-theater-header > div:first-child, .review-shot-heading > div:first-child { min-width: 0; }
+.review-theater-header small, .review-shot-heading small { color: var(--purple); font-size: 9px; font-weight: 700; letter-spacing: 1.2px; }
+.review-theater-header h3, .review-shot-heading h3 { margin: 4px 0; font: 700 16px 'Manrope', sans-serif; }
+.review-theater-header p { margin: 0; max-width: 660px; color: #818895; font-size: 10px; line-height: 1.55; }
+.review-readiness { flex: 0 0 auto; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; padding: 10px 13px; border: 1px solid #e5b96f30; border-radius: 9px; background: #e5b96f08; }
+.review-readiness strong { color: #e5b96f; font-size: 20px; }
+.review-readiness span { color: #a3947b; font-size: 9px; }
+.review-readiness.ready { border-color: #c2f57c33; background: #c2f57c08; }
+.review-readiness.ready strong, .review-readiness.ready span { color: var(--accent); }
+.review-shot-nav { display: flex; gap: 6px; padding-bottom: 4px; overflow-x: auto; }
+.review-shot-nav button { min-width: 59px; display: flex; flex-direction: column; gap: 2px; padding: 7px 9px; border: 1px solid #2b2f38; border-radius: 8px; color: #8c94a0; background: #101218; cursor: pointer; text-align: left; }
+.review-shot-nav button span { font-size: 11px; font-weight: 700; }
+.review-shot-nav button small { font-size: 8px; }
+.review-shot-nav button.selected { border-color: var(--purple); box-shadow: inset 0 0 0 1px #b7a0ff33; }
+.review-shot-nav button.accepted small { color: var(--accent); }
+.review-shot-nav button.rejected small { color: #ff9292; }
+.review-picture-toggle { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 5px; }
+.review-picture-toggle button { display: inline-flex; align-items: center; gap: 5px; padding: 6px 9px; border: 1px solid #2c3039; border-radius: 7px; color: #9098a5; background: #14171d; font-size: 9px; cursor: pointer; }
+.review-picture-toggle button.selected { color: var(--accent); border-color: #c2f57c44; }
+.review-player video, .take-compare-grid video { width: 100%; max-height: 510px; border: 1px solid #292d35; border-radius: 11px; background: #030405; object-fit: contain; }
+.frame-controls, .take-compare-controls { flex-wrap: wrap; justify-content: flex-start; margin-top: 8px; }
+.frame-controls > span { margin-left: auto; color: #79828f; font-size: 9px; font-variant-numeric: tabular-nums; }
+.take-compare-workspace { display: flex; flex-direction: column; gap: 12px; }
+.take-compare-controls label { display: flex; align-items: center; gap: 7px; color: #8a929e; font-size: 9px; }
+.take-compare-controls select { padding: 8px; border: 1px solid #30333d; border-radius: 7px; color: #dce0e6; background: #15171e; }
+.take-compare-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.take-compare-grid > div > small { display: block; margin-bottom: 5px; color: #8e96a2; font-size: 8px; }
+.take-scores .take-score { min-height: 92px; padding: 10px 12px; border: 1px solid #292d35; border-radius: 9px; background: #0d1015; }
+.take-score strong, .take-score span, .take-score small { display: block; }
+.take-score strong { color: #cbd1d9; font-size: 10px; }
+.take-score span { margin-top: 5px; color: #9ca5b1; font-size: 9px; }
+.take-score small { margin-top: 5px; color: #7b8490; font-size: 9px; line-height: 1.5; }
+.shot-review-decision { display: flex; flex-direction: column; gap: 13px; padding-top: 15px; border-top: 1px solid #292d35; }
+.review-decision-row { align-items: flex-start; }
+.review-decision-row > strong { color: #cdd2d9; font-size: 11px; }
+.review-decision-row > div { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.review-status { margin-left: 7px; padding: 3px 6px; border-radius: 5px; color: #a7afba; background: #ffffff08; font-size: 8px; text-transform: uppercase; }
+.review-status.accepted { color: var(--accent); background: #c2f57c12; }
+.review-status.rejected { color: #ff9f9f; background: #ff696912; }
+.review-accept { color: var(--accent); }
+.review-reject { color: #ff9f9f; }
+.review-note-grid { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(230px, .6fr); gap: 12px; }
+.review-note-grid > label { color: #8b929e; font-size: 9px; }
+.review-note-grid textarea { margin-top: 6px; min-height: 68px; }
+.review-note-grid fieldset { margin: 0; padding: 8px 11px; border: 1px solid #30333d; border-radius: 9px; }
+.review-note-grid legend { padding: 0 5px; color: #8b929e; font-size: 9px; }
+.defect-tags { display: flex; flex-wrap: wrap; gap: 7px 10px; }
+.defect-tags label { color: #a4acb7; font-size: 9px; text-transform: capitalize; }
+.defect-tags input { accent-color: var(--accent); }
+.review-theater-empty { padding: 24px; border: 1px dashed #30333d; border-radius: 10px; color: #838b97; text-align: center; }
+
 @media (max-width: 1000px) {
   .studio-grid { grid-template-columns: 1fr; }
   .cinema-placeholder { min-height: 430px; }
@@ -581,4 +634,9 @@ a.shot-strip-cell:hover { border-color: var(--studio-gold); }
   .delivery-tabs button { flex: 0 0 auto; }
   .sound-view { flex-direction: column; align-items: flex-start; }
   .production-open .job-status { display: none; }
+  .review-theater-header, .review-shot-heading, .review-decision-row { align-items: flex-start; flex-direction: column; }
+  .review-readiness { align-items: flex-start; }
+  .review-picture-toggle { justify-content: flex-start; }
+  .take-compare-grid, .review-note-grid { grid-template-columns: 1fr; }
+  .review-decision-row > div { justify-content: flex-start; }
 }

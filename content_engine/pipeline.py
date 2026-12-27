@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import time
 from pathlib import Path
 from typing import Any
@@ -9,8 +10,9 @@ from typing import Any
 from .llm import LLMClient
 
 from .agents import ExecutiveProducer, Screenwriter, Showrunner, SoundDesigner, VisualDirector
-from .models import AGENTS, ProductionSpec
+from .models import AGENTS, ProductionSpec, Shot
 from .render import CinematicRenderer
+from .cadence import normalize_wan
 
 
 class ContentEngine:
@@ -194,6 +196,79 @@ class ContentEngine:
         }
         (job_root / "content-machine.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
         return {"status": "completed", "package": package, "media": media, "elapsedSeconds": round(time.monotonic() - started, 2)}
+
+    def select_take(self, job_root: Path, spec: ProductionSpec, package: dict[str, Any], shot_number: int, take_number: int, shot_indexes: set[int] | None = None) -> dict[str, Any]:
+        """Install a reviewed native Wan take, then rebuild dependent continuations safely."""
+        if not spec.wan_movie:
+            raise ValueError("Alternate-take selection is currently available only for Wan productions.")
+        shots = [Shot(**shot) for shot in package["shots"]]
+        index = shot_number - 1
+        if not 0 <= index < len(shots):
+            raise ValueError("Production shot not found.")
+        shot = shots[index]
+        clips = job_root / "clips"
+        clean = clips / "clean"
+        provider_path = clips / f"shot-{shot_number:02d}.provider.json"
+        provider = json.loads(provider_path.read_text(encoding="utf-8"))
+        review = provider.get("qualityReview") or {}
+        takes = review.get("takes") or []
+        selected = next((take for take in takes if take.get("take") == take_number), None)
+        if selected is None:
+            raise ValueError("The requested take is not present in the shot's review record.")
+        source = clean / f"shot-{shot_number:02d}-take-{take_number}.mp4"
+        record = clean / f"shot-{shot_number:02d}-take-{take_number}.json"
+        if not source.is_file() or not record.is_file():
+            raise ValueError("The selected native take or its review checkpoint is missing.")
+        previous_selected = int(review.get("selectedTake", 0) or 0)
+        # Repeating the same selection is intentionally idempotent: after an interrupted
+        # dependent render, resume reinstalls the verified take and continues the job.
+        # Normalize directly from the alternate before touching the currently selected
+        # clips. A cadence/decoding failure therefore leaves the previous winner intact.
+        renderer = CinematicRenderer(self.project_root)
+        normalized = clean / f"shot-{shot_number:02d}.selecting.mp4"
+        context_frames = int(provider.get("motionContextFrames", 0) or 0)
+        cadence = normalize_wan(
+            renderer.ffmpeg, source, normalized, spec.dimensions,
+            context_frames, round(shot.duration * 24),
+        )
+        branded_clip = clips / f"shot-{shot_number:02d}.mp4"
+        clean_clip = clean / f"shot-{shot_number:02d}.mp4"
+        native_clip = clean / f"shot-{shot_number:02d}-native.mp4"
+        for target, content in ((branded_clip, normalized), (clean_clip, normalized), (native_clip, source)):
+            # The clean target shares normalize_wan's staging directory: use a distinct
+            # install suffix rather than copying a file onto itself on Windows.
+            temporary = target.with_name(f"{target.stem}.installing.mp4")
+            shutil.copy2(content, temporary)
+            temporary.replace(target)
+        normalized.unlink(missing_ok=True)
+
+        fingerprint = renderer._shot_fingerprint(shot, spec.continuity_bible)
+        renderer._mark_clip_complete(branded_clip, shot, fingerprint)
+        renderer._mark_clip_complete(clean_clip, shot, fingerprint)
+        provider["generationSeed"] = selected.get("seed")
+        provider["qualityReview"] = {**review, "selectedTake": take_number}
+        provider["cadence"] = cadence
+        provider["manualTakeSelection"] = {
+            "selectedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "previousSelectedTake": previous_selected or None,
+            "selectedTake": take_number,
+            "preservedNativeTake": source.name,
+        }
+        if selected.get("directionSha256"):
+            provider["directionSha256"] = selected["directionSha256"]
+        temporary = provider_path.with_suffix(".selecting.tmp")
+        temporary.write_text(json.dumps(provider, indent=2), encoding="utf-8")
+        temporary.replace(provider_path)
+
+        # Selecting a new opening take also changes the automatic anchor. It is rebuilt
+        # from the newly selected native shot before dependent renders use it.
+        if shot_number == 1 and spec.subject_anchor_strength > 0 and not spec.subject_anchor_asset:
+            (job_root / "frames" / "subject-anchor.png").unlink(missing_ok=True)
+        affected = set(shot_indexes or set())
+        affected.add(index)
+        result = self.render(job_root, spec, package, affected, resume=True)
+        result["takeSelection"] = {"shot": shot_number, "take": take_number, "affectedShots": sorted(number + 1 for number in affected)}
+        return result
 
     def deliver(self, job_root: Path, spec: ProductionSpec, package: dict[str, Any], settings: dict[str, Any]) -> dict[str, Any]:
         from .delivery import DeliveryExporter
