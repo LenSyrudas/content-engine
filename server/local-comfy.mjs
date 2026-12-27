@@ -30,6 +30,33 @@ export function vramProfileArgs(profile, existingArgs = []) {
   return plan.filter((flag) => !current.includes(flag) && !(modeTaken && VRAM_MODES.has(flag)));
 }
 
+export const CONTENT_ENGINE_LTX_NODES = [
+  'ContentEngineLTXVDecodeCPU',
+  'ContentEngineLTXVImgToVideoCPU',
+  'ContentEngineLTXVMultiReferenceCPU',
+  'ContentEngineLTXVStructureGuideCPU',
+  'ContentEngineLTXDistilledSigmas',
+  'ContentEngineLTXDistilledGuider',
+  'ContentEngineLTXDirectMLFP32',
+];
+
+// True when an API-format workflow graph references ANY node shipped by comfy_extensions/content_engine_ltx.
+// Checking only ContentEngineLTXVDecodeCPU missed workflows that use other extension nodes (e.g. distilled
+// LTX-2.3/2.5 graphs or guide nodes), which then skipped the extension sync and failed with HTTP 400.
+export function workflowUsesContentEngineNodes(content) {
+  const text = String(content ?? '');
+  if (!text) return false;
+  try {
+    const workflow = JSON.parse(text);
+    if (workflow && typeof workflow === 'object' && !Array.isArray(workflow)) {
+      return Object.values(workflow).some((node) => node && typeof node === 'object'
+        && typeof node.class_type === 'string'
+        && (CONTENT_ENGINE_LTX_NODES.includes(node.class_type) || node.class_type.startsWith('ContentEngine')));
+    }
+  } catch { /* Fall back to a textual check for fragmentary or non-JSON workflow files. */ }
+  return CONTENT_ENGINE_LTX_NODES.some((name) => text.includes(name));
+}
+
 export async function syncRequiredLtxExtension({ engineRoot, current, ltxCompatibilityRequired }) {
   if (!ltxCompatibilityRequired) return null;
   const target = path.join(current.comfyRoot, 'custom_nodes', 'content_engine_ltx');
@@ -134,7 +161,7 @@ export function createLocalComfyManager({ engineRoot, dataRoot }) {
       report.registered = response.ok && Boolean(payload?.[node]);
       report.message = report.registered
         ? `${node} is registered at ${endpoint}. The LTX compatibility extension loaded successfully.`
-        : `ComfyUI responded at ${endpoint}, but ${node} is not registered (HTTP ${response.status}${text.trim() === '{}' ? ', empty object' : ''}). This is the exact cause of an invalid_prompt HTTP 400. Install/reload content_engine_ltx on this runtime and check the startup log below.`;
+        : `ComfyUI responded at ${endpoint}, but ${node} is not registered (HTTP ${response.status}${text.trim() === '{}' ? ', empty object' : ''}). This is the exact cause of an invalid_prompt HTTP 400. Install/reload content_engine_ltx on this runtime and check the startup log below. If ComfyUI was already running from an earlier launch, close it completely and start again from Content Engine: custom nodes register only at ComfyUI startup.`;
       if (!report.registered && !response.ok) report.detail = text.slice(0, 1200);
     } catch (error) {
       report.httpStatus = 0;
@@ -154,10 +181,9 @@ export function createLocalComfyManager({ engineRoot, dataRoot }) {
     const workflow = process.env.CONTENT_ENGINE_COMFY_VIDEO_WORKFLOW;
     if (!workflow) return false;
     try {
-      // Only require our extension for workflows that actually use its custom decoder;
+      // Only require our extension for workflows that actually use any of its nodes;
       // unrelated third-party graphs (including vendor LTX-2.3/2.5 graphs) must not be blocked.
-      const content = await readFile(workflow, 'utf8');
-      return content.includes('ContentEngineLTXVDecodeCPU');
+      return workflowUsesContentEngineNodes(await readFile(workflow, 'utf8'));
     } catch {
       return false;
     }

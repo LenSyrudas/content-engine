@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { syncRequiredLtxExtension } from '../server/local-comfy.mjs';
+import { syncRequiredLtxExtension, workflowUsesContentEngineNodes } from '../server/local-comfy.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -26,6 +26,18 @@ test('built-in LTX models install the companion extension even with no custom wo
   assert.equal(installed, path.join(comfyRoot, 'custom_nodes', 'content_engine_ltx'));
   assert.equal(await readFile(path.join(installed, '__init__.py'), 'utf8'), '# companion nodes\n');
   assert.equal(await readFile(path.join(installed, 'distilled.py'), 'utf8'), '# distilled companion nodes\n');
+});
+
+test('workflows using any Content Engine extension node require the companion extension', () => {
+  const guidesOnly = JSON.stringify({ '1': { class_type: 'ContentEngineLTXVStructureGuideCPU', inputs: {} } });
+  const distilledOnly = JSON.stringify({ '1': { class_type: 'ContentEngineLTXDistilledSigmas', inputs: {} } });
+  const unrelated = JSON.stringify({ '1': { class_type: 'CheckpointLoaderSimple', inputs: {} }, '2': { class_type: 'SamplerCustom', inputs: {} } });
+  const thirdParty = JSON.stringify({ '1': { class_type: 'LTXVTiledVAEDecode', inputs: {} } });
+  assert.equal(workflowUsesContentEngineNodes(guidesOnly), true);
+  assert.equal(workflowUsesContentEngineNodes(distilledOnly), true);
+  assert.equal(workflowUsesContentEngineNodes(unrelated), false);
+  assert.equal(workflowUsesContentEngineNodes(thirdParty), false);
+  assert.equal(workflowUsesContentEngineNodes(''), false);
 });
 
 test('unrelated custom workflows do not install the companion extension', async (t) => {
