@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { syncRequiredLtxExtension, workflowUsesContentEngineNodes } from '../server/local-comfy.mjs';
+import { isManagedComfyCommandLine, syncRequiredLtxExtension, workflowUsesContentEngineNodes } from '../server/local-comfy.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -38,6 +38,13 @@ test('workflows using any Content Engine extension node require the companion ex
   assert.equal(workflowUsesContentEngineNodes(unrelated), false);
   assert.equal(workflowUsesContentEngineNodes(thirdParty), false);
   assert.equal(workflowUsesContentEngineNodes(''), false);
+});
+
+test('only a managed venv python process is recognized as our own orphaned ComfyUI', () => {
+  const managed = 'C:\\Users\\User\\AppData\\Roaming\\Content Engine\\workspace\\local-services\\comfyui-directml-venv\\Scripts\\python.exe';
+  assert.equal(isManagedComfyCommandLine(`"${managed}" main.py --directml --listen 127.0.0.1`, [managed]), true);
+  assert.equal(isManagedComfyCommandLine('"C:\\ComfyUI\\python_embeded\\python.exe" -s ComfyUI\\main.py --port 8188', [managed]), false);
+  assert.equal(isManagedComfyCommandLine('', [managed]), false);
 });
 
 test('unrelated custom workflows do not install the companion extension', async (t) => {

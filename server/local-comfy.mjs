@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import net from 'node:net';
 import { cp, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
@@ -62,6 +62,42 @@ export async function syncRequiredLtxExtension({ engineRoot, current, ltxCompati
   const target = path.join(current.comfyRoot, 'custom_nodes', 'content_engine_ltx');
   await cp(path.join(engineRoot, 'comfy_extensions', 'content_engine_ltx'), target, { recursive: true, force: true });
   return target;
+}
+
+const normalizeCommandLine = (value) => String(value ?? '').toLowerCase().replace(/\//g, '\\');
+
+// True when a process command line was launched by our manager: it runs one of the managed
+// venv Python executables. A hand-managed external ComfyUI uses its own interpreter and never
+// matches, so reclaiming an orphaned managed process can never kill an external runtime.
+export function isManagedComfyCommandLine(commandLine, managedPythonPaths) {
+  const text = normalizeCommandLine(commandLine);
+  return managedPythonPaths.some((candidate) => text.includes(normalizeCommandLine(candidate)));
+}
+
+function managedComfyProcessId(endpoint, managedPythonPaths) {
+  if (process.platform !== 'win32') return null;
+  let port = 8188;
+  try { port = Number(new URL(endpoint).port || 8188); } catch { /* default port */ }
+  const script = [
+    `$c = Get-NetTCPConnection -LocalPort ${port} -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1;`,
+    'if (-not $c) { exit 0 };',
+    '$p = Get-CimInstance Win32_Process -Filter "ProcessId=$($c.OwningProcess)";',
+    'if ($p -and $p.CommandLine) { Write-Output ("{0}|{1}" -f $p.ProcessId, $p.CommandLine) }',
+  ].join(' ');
+  try {
+    const output = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+      encoding: 'utf8', timeout: 15000, windowsHide: true,
+    }).trim();
+    if (!output) return null;
+    const separator = output.indexOf('|');
+    if (separator < 1) return null;
+    const pid = Number(output.slice(0, separator));
+    const commandLine = output.slice(separator + 1);
+    if (!Number.isInteger(pid) || pid <= 0) return null;
+    return isManagedComfyCommandLine(commandLine, managedPythonPaths) ? pid : null;
+  } catch {
+    return null;
+  }
 }
 
 export function createLocalComfyManager({ engineRoot, dataRoot }) {
@@ -176,6 +212,24 @@ export function createLocalComfyManager({ engineRoot, dataRoot }) {
     return report;
   }
 
+  // A ComfyUI started by an earlier Content Engine launch can survive a crash or forced exit and
+  // keep port 8188 busy. It loaded custom nodes before the extension was synced, so adopting it
+  // would keep failing with the same HTTP 400 forever. Stop it ONLY when its command line proves
+  // it is our own managed runtime (managed venv Python); external services stay untouched.
+  async function stopOrphanedManagedComfy() {
+    const endpoint = String(process.env.CONTENT_ENGINE_COMFY_BASE_URL || ENDPOINT).replace(/\/+$/, '');
+    const managedPythonPaths = [];
+    for (const root of roots()) for (const backend of BACKENDS) managedPythonPaths.push(layout(backend, root).python);
+    const pid = managedComfyProcessId(endpoint, managedPythonPaths);
+    if (!pid) return false;
+    capture(`Stopping orphaned managed ComfyUI process ${pid} on ${endpoint} so the synced LTX extension loads on relaunch.`);
+    spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+    for (let attempt = 0; attempt < 60 && await endpointReady(); attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    return !(await endpointReady());
+  }
+
   async function requiresLtxCompatibility(videoModel) {
     if (['ltx2b', 'ltx13b'].includes(videoModel)) return true;
     const workflow = process.env.CONTENT_ENGINE_COMFY_VIDEO_WORKFLOW;
@@ -255,15 +309,24 @@ export function createLocalComfyManager({ engineRoot, dataRoot }) {
     if (child || running) await stop();
     const ltxCompatibilityRequired = !wan && await requiresLtxCompatibility(videoModel);
     if (await endpointReady()) {
-      if (ltxCompatibilityRequired) await assertLtxCompatibility();
-      running = true;
-      managed = false;
-      runningBackend = null;
-      runningVideoProfile = videoProfile;
-      lastError = '';
-      // Preserve the external endpoint we just adopted. Overwriting it with the managed
-      // default would make diagnostics and subsequent productions contact another runtime.
-      return state();
+      let reclaimed = false;
+      if (ltxCompatibilityRequired) {
+        const report = await checkLtxCompatibility();
+        if (!report.registered) {
+          reclaimed = await stopOrphanedManagedComfy();
+          if (!reclaimed) throw new Error(`${report.message} Startup log: ${report.logTail.slice(-2000)}`);
+        }
+      }
+      if (!reclaimed) {
+        running = true;
+        managed = false;
+        runningBackend = null;
+        runningVideoProfile = videoProfile;
+        lastError = '';
+        // Preserve the external endpoint we just adopted. Overwriting it with the managed
+        // default would make diagnostics and subsequent productions contact another runtime.
+        return state();
+      }
     }
 
     const installation = installations[backend];
