@@ -1,12 +1,23 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
-import { copyFile, cp, mkdir, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { copyFile, cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { Readable } from 'node:stream';
 
-const COMFY_VERSION = '0.3.57';
+export const PINNED_COMFY_VERSION = '0.3.57';
+const COMFY_VERSION = PINNED_COMFY_VERSION;
+
+// Read the ComfyUI source version from comfyui_version.py (`__version__ = "..."`).
+export async function readComfyUiVersion(comfyRoot) {
+  try {
+    const text = await readFile(path.join(comfyRoot, 'comfyui_version.py'), 'utf8');
+    return /__version__\s*=\s*["']([^"']+)["']/.exec(text)?.[1] || null;
+  } catch {
+    return null;
+  }
+}
 const MODEL_NAME = 'DreamShaper8_LCM.safetensors';
 const DOWNLOADS = {
   comfy: {
@@ -118,6 +129,18 @@ export function createLocalComfyInstaller({ dataRoot, python, beforeInstall, onI
     const checkpoint = path.join(targetRoot, 'ComfyUI', 'models', 'checkpoints', MODEL_NAME);
     await mkdir(targetRoot, { recursive: true });
     if (beforeInstall) await beforeInstall();
+
+    // The DirectML compatibility patches and torch-directml 0.2.5 only support the pinned
+    // ComfyUI release. A manually upgraded ComfyUI (for example 0.48.2) is not compatible:
+    // replace both the source and the isolated venv so a clean pinned runtime is rebuilt while
+    // downloaded models in the shared models folder are preserved.
+    const installedVersion = await readComfyUiVersion(comfyRoot);
+    if (installedVersion && installedVersion !== COMFY_VERSION && await exists(path.join(comfyRoot, 'main.py'))) {
+      capture(`Existing ComfyUI ${installedVersion} is not the pinned ${COMFY_VERSION}; restoring the pinned runtime and rebuilding its isolated Python environment.`);
+      update('working', 2, 'ComfyUI source', `Replacing ComfyUI ${installedVersion} with the pinned ${COMFY_VERSION} runtime…`, { targetRoot });
+      await rm(comfyRoot, { recursive: true, force: true });
+      await rm(environment, { recursive: true, force: true });
+    }
 
     if (await exists(environmentPython) && await exists(path.join(comfyRoot, 'main.py')) && await exists(checkpoint) && await sha256(checkpoint) === DOWNLOADS.model.sha256) {
       update('working', 96, 'GPU validation', 'The existing installation is complete; validating DirectML…');

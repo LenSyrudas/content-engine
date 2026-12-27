@@ -4,7 +4,8 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { isManagedComfyCommandLine, syncRequiredLtxExtension, workflowUsesContentEngineNodes } from '../server/local-comfy.mjs';
+import { createLocalComfyManager, isManagedComfyCommandLine, syncRequiredLtxExtension, workflowUsesContentEngineNodes } from '../server/local-comfy.mjs';
+import { PINNED_COMFY_VERSION, readComfyUiVersion } from '../server/local-comfy-installer.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -45,6 +46,33 @@ test('only a managed venv python process is recognized as our own orphaned Comfy
   assert.equal(isManagedComfyCommandLine(`"${managed}" main.py --directml --listen 127.0.0.1`, [managed]), true);
   assert.equal(isManagedComfyCommandLine('"C:\\ComfyUI\\python_embeded\\python.exe" -s ComfyUI\\main.py --port 8188', [managed]), false);
   assert.equal(isManagedComfyCommandLine('', [managed]), false);
+});
+
+test('a managed DirectML runtime upgraded to another ComfyUI version is refused with restoration guidance', async (t) => {
+  const temporary = await mkdtemp(path.join(root, 'diagnostics', 'ltx-version-guard-'));
+  const previousRoot = process.env.CONTENT_ENGINE_LOCAL_SERVICES_ROOT;
+  const previousDevice = process.env.CONTENT_ENGINE_COMFY_DEVICE;
+  t.after(async () => {
+    if (previousRoot === undefined) delete process.env.CONTENT_ENGINE_LOCAL_SERVICES_ROOT; else process.env.CONTENT_ENGINE_LOCAL_SERVICES_ROOT = previousRoot;
+    if (previousDevice === undefined) delete process.env.CONTENT_ENGINE_COMFY_DEVICE; else process.env.CONTENT_ENGINE_COMFY_DEVICE = previousDevice;
+    await rm(temporary, { recursive: true, force: true });
+  });
+  const servicesRoot = path.join(temporary, 'local-services');
+  const comfyRoot = path.join(servicesRoot, 'ComfyUI-DirectML');
+  await mkdir(comfyRoot, { recursive: true });
+  await writeFile(path.join(comfyRoot, 'main.py'), '# ComfyUI entry\n');
+  await writeFile(path.join(comfyRoot, 'comfyui_version.py'), '__version__ = "0.48.2"\n');
+  await mkdir(path.join(servicesRoot, 'comfyui-directml-venv', 'Scripts'), { recursive: true });
+  await writeFile(path.join(servicesRoot, 'comfyui-directml-venv', 'Scripts', 'python.exe'), '');
+  assert.equal(await readComfyUiVersion(comfyRoot), '0.48.2');
+  assert.equal(PINNED_COMFY_VERSION, '0.3.57');
+  process.env.CONTENT_ENGINE_LOCAL_SERVICES_ROOT = servicesRoot;
+  process.env.CONTENT_ENGINE_COMFY_DEVICE = 'directml';
+  const manager = createLocalComfyManager({ engineRoot: root, dataRoot: path.join(temporary, 'data') });
+  await manager.initialize();
+  assert.equal(manager.state().installations.directml.available, true);
+  await assert.rejects(manager.start('directml', 'ltx2b'), /0\.48\.2.*pinned to ComfyUI 0\.3\.57.*Verify DirectML installation/s);
+  assert.equal(manager.state().running, false);
 });
 
 test('unrelated custom workflows do not install the companion extension', async (t) => {
