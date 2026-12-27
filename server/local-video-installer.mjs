@@ -5,6 +5,7 @@ import { copyFile, cp, mkdir, readFile, rename, rm, stat, statfs, writeFile } fr
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { PINNED_COMFY_VERSION, readComfyUiVersionSync } from './local-comfy-installer.mjs';
 
 const TEXT_ENCODER = {
   name: 't5xxl_fp16.safetensors',
@@ -562,8 +563,13 @@ export function createLocalVideoInstaller({ dataRoot, engineRoot, beforeInstall,
 
   async function patchCoordinates(comfyRoot) {
     const result = await applyLtxCoordinatePatch(comfyRoot, capture);
-    if (result === 'missing') throw new Error('The pinned ComfyUI LTX coordinate source does not match the supported release. The DirectML compatibility patch was not applied.');
-    if (result === 'unrecognized') throw new Error('The pinned ComfyUI LTX coordinate source does not match the supported release. The DirectML compatibility patch was not applied.');
+    if (result === 'missing' || result === 'unrecognized') {
+      const version = readComfyUiVersionSync(comfyRoot);
+      const details = version && version !== PINNED_COMFY_VERSION
+        ? ` ComfyUI at this runtime is version ${version}; Content Engine's DirectML runtime is pinned to ComfyUI ${PINNED_COMFY_VERSION}.`
+        : '';
+      throw new Error(`The pinned ComfyUI LTX coordinate source does not match the supported release. The DirectML compatibility patch was not applied.${details} In AI provider setup, click "Verify DirectML installation" first to restore the pinned ${PINNED_COMFY_VERSION} DirectML runtime (downloaded models are kept), then verify the LTX model again.`);
+    }
   }
 
   async function patchDirectml13b(comfyRoot) {
@@ -743,6 +749,15 @@ export function createLocalVideoInstaller({ dataRoot, engineRoot, beforeInstall,
     }
     if (!existsSync(path.join(targetRoot, 'ComfyUI-DirectML', 'main.py')) || !existsSync(path.join(targetRoot, 'comfyui-directml-venv', 'Scripts', 'python.exe'))) {
       update('error', 0, 'DirectML required', 'The selected folder does not contain a complete DirectML runtime. Install or repair that runtime first.', { error: 'DirectML runtime is incomplete.', targetRoot });
+      return state();
+    }
+    // A manually upgraded ComfyUI source (for example 0.48.2) cannot match the pinned LTX
+    // compatibility patches. Fail immediately with the exact recovery step instead of verifying
+    // and downloading tens of GB only to crash at the patch step.
+    const comfyVersion = readComfyUiVersionSync(path.join(targetRoot, 'ComfyUI-DirectML'));
+    if (comfyVersion && comfyVersion !== PINNED_COMFY_VERSION) {
+      const guidance = `This DirectML runtime has ComfyUI ${comfyVersion}, but Content Engine is pinned to ComfyUI ${PINNED_COMFY_VERSION} (the LTX DirectML compatibility patches target that build). In AI provider setup, click "Verify DirectML installation" first to restore the pinned runtime (your downloaded models and caches are kept), then verify the LTX model again.`;
+      update('error', 0, 'Pinned ComfyUI runtime required', guidance, { error: guidance, targetRoot, videoModel, model: profile.label });
       return state();
     }
     cancelled = false;

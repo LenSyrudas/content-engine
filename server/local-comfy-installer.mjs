@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { createReadStream, createWriteStream } from 'node:fs';
+import { createReadStream, createWriteStream, readFileSync } from 'node:fs';
 import { copyFile, cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
@@ -10,10 +10,19 @@ export const PINNED_COMFY_VERSION = '0.3.57';
 const COMFY_VERSION = PINNED_COMFY_VERSION;
 
 // Read the ComfyUI source version from comfyui_version.py (`__version__ = "..."`).
+const COMFY_VERSION_PATTERN = /__version__\s*=\s*["']([^"']+)["']/;
 export async function readComfyUiVersion(comfyRoot) {
   try {
     const text = await readFile(path.join(comfyRoot, 'comfyui_version.py'), 'utf8');
-    return /__version__\s*=\s*["']([^"']+)["']/.exec(text)?.[1] || null;
+    return COMFY_VERSION_PATTERN.exec(text)?.[1] || null;
+  } catch {
+    return null;
+  }
+}
+export function readComfyUiVersionSync(comfyRoot) {
+  try {
+    const text = readFileSync(path.join(comfyRoot, 'comfyui_version.py'), 'utf8');
+    return COMFY_VERSION_PATTERN.exec(text)?.[1] || null;
   } catch {
     return null;
   }

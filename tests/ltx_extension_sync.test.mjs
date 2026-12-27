@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { createLocalComfyManager, isManagedComfyCommandLine, syncRequiredLtxExtension, workflowUsesContentEngineNodes } from '../server/local-comfy.mjs';
 import { PINNED_COMFY_VERSION, readComfyUiVersion } from '../server/local-comfy-installer.mjs';
+import { createLocalVideoInstaller } from '../server/local-video-installer.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -73,6 +74,27 @@ test('a managed DirectML runtime upgraded to another ComfyUI version is refused 
   assert.equal(manager.state().installations.directml.available, true);
   await assert.rejects(manager.start('directml', 'ltx2b'), /0\.48\.2.*pinned to ComfyUI 0\.3\.57.*Verify DirectML installation/s);
   assert.equal(manager.state().running, false);
+});
+
+test('LTX model verification fails immediately with recovery guidance on a non-pinned ComfyUI runtime', async (t) => {
+  const temporary = await mkdtemp(path.join(root, 'diagnostics', 'ltx-video-version-guard-'));
+  t.after(() => rm(temporary, { recursive: true, force: true }));
+  const servicesRoot = path.join(temporary, 'local-services');
+  const comfyRoot = path.join(servicesRoot, 'ComfyUI-DirectML');
+  await mkdir(comfyRoot, { recursive: true });
+  await writeFile(path.join(comfyRoot, 'main.py'), '# ComfyUI entry\n');
+  await writeFile(path.join(comfyRoot, 'comfyui_version.py'), '__version__ = "0.48.2"\n');
+  await mkdir(path.join(servicesRoot, 'comfyui-directml-venv', 'Scripts'), { recursive: true });
+  await writeFile(path.join(servicesRoot, 'comfyui-directml-venv', 'Scripts', 'python.exe'), '');
+  const installer = createLocalVideoInstaller({
+    dataRoot: path.join(temporary, 'data'),
+    engineRoot: root,
+    getRuntimeRoot: () => ({ available: true, root: servicesRoot }),
+  });
+  const result = installer.start('ltx2b');
+  assert.equal(result.status, 'error');
+  assert.match(result.message, /ComfyUI 0\.48\.2.*pinned to ComfyUI 0\.3\.57.*Verify DirectML installation/s);
+  assert.match(result.stage, /Pinned ComfyUI runtime required/);
 });
 
 test('unrelated custom workflows do not install the companion extension', async (t) => {
