@@ -76,11 +76,32 @@ try {
   if (project.media.delivery.width !== 1280 || project.media.delivery.height !== 720 || project.media.delivery.captions !== 'burned') throw new Error('Social delivery metadata is incorrect.');
   if (!existsSync(path.join(projectRoot, 'delivery', 'captions.ass'))) throw new Error('Safe-margin ASS captions are missing.');
   if (project.media.audio.sampleRate !== 48000 || !Number.isFinite(project.media.audio.measuredIntegratedLUFS) || !Number.isFinite(project.media.audio.measuredTruePeakDBTP)) throw new Error('Measured professional audio QC is missing.');
+  for (const key of ['master', 'cleanMaster', 'mixedAudio', 'captions']) {
+    if (!project.studioApproval?.artifactSha256?.[key]) throw new Error(`Approval is missing its ${key} artifact hash.`);
+  }
+  // Changing only the clean master must block a clean export even though the branded
+  // master is still byte-identical to its approved hash.
+  const cleanMasterPath = path.join(projectRoot, 'clean-master.mp4');
+  const approvedCleanMaster = await readFile(cleanMasterPath);
+  await writeFile(cleanMasterPath, Buffer.concat([approvedCleanMaster, Buffer.from('unapproved-clean-revision')]));
+  const changedClean = await fetch(`${api}/api/content-projects/${project.id}/delivery`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ delivery: { preset: 'social', picture: 'clean', resolution: 'source', captions: 'sidecar' } }),
+  });
+  if (changedClean.status !== 409 || !(await changedClean.text()).includes('requested clean master')) {
+    throw new Error('A changed clean master bypassed artifact-specific approval.');
+  }
+  await writeFile(cleanMasterPath, approvedCleanMaster);
   if (project.media.finishing.look !== 'neutral') throw new Error('New masters should default to neutral finishing.');
   const finishing = await fetch(`${api}/api/content-projects/${project.id}/finishing`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ look: 'filmic' }) });
   if (!finishing.ok) throw new Error(await finishing.text());
   project = await waitFor(project.id);
   if (project.media.finishing.look !== 'filmic' || project.studioApproval !== null) throw new Error('Finishing did not remaster and invalidate approval.');
+  const invalidatedPackage = JSON.parse(await readFile(path.join(projectRoot, 'package.json'), 'utf8'));
+  const invalidatedProvenance = JSON.parse(await readFile(path.join(projectRoot, 'provenance.json'), 'utf8'));
+  if (invalidatedPackage.studioRelease || invalidatedProvenance.humanApproval || existsSync(path.join(projectRoot, 'studio-release.json'))) {
+    throw new Error('Approval invalidation left contradictory package, provenance, or release artifacts.');
+  }
 
   project = await exportDelivery(project.id, { preset: 'web', picture: 'branded', resolution: '4k', captions: 'sidecar' });
   if (project.media.delivery.width !== 3840 || project.media.delivery.height !== 2160 || !project.media.delivery.upscaled) throw new Error('4K probe verification failed.');
@@ -91,13 +112,57 @@ try {
   await writeFile(zipPath, zip);
   const zipCheck = spawnSync('python', ['-c', 'import sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); required={"web-branded-4k.mp4","captions.srt","captions.vtt","mixed-audio.wav","provenance.json","studio-release.json","delivery-manifest.json","SHA256SUMS.txt"}; missing=required-set(z.namelist()); assert not missing, missing; assert z.testzip() is None; print(len(z.namelist()))', zipPath], { encoding: 'utf8' });
   if (zipCheck.status !== 0) throw new Error(zipCheck.stderr);
+  const zipIntegrityScript = [
+    'import hashlib,sys,zipfile',
+    'from pathlib import Path',
+    'z=zipfile.ZipFile(sys.argv[1])',
+    'assert z.read("delivery-manifest.json") == Path(sys.argv[2]).read_bytes(), "ZIP and on-disk manifests diverge"',
+    'lines=z.read("SHA256SUMS.txt").decode("utf-8").splitlines()',
+    'assert lines',
+    'for line in lines:',
+    '    expected,name=line.split("  ",1)',
+    '    actual=hashlib.sha256(z.read(name)).hexdigest()',
+    '    assert actual == expected, (name,actual,expected)',
+    'print("all ZIP checksums verified")',
+  ].join('\n');
+  const zipIntegrity = spawnSync('python', ['-c', zipIntegrityScript, zipPath, path.join(projectRoot, 'delivery', 'delivery-manifest.json')], { encoding: 'utf8' });
+  if (zipIntegrity.status !== 0) throw new Error(zipIntegrity.stderr);
 
   project = await exportDelivery(project.id, { preset: 'prores', picture: 'clean', resolution: 'source', captions: 'sidecar' });
   if (project.media.delivery.videoCodec !== 'ProRes 422 HQ' || project.media.delivery.audioCodec !== 'PCM 24-bit') throw new Error('ProRes preset is incorrect.');
   const prores = await stat(path.join(projectRoot, 'delivery', project.media.delivery.fileName));
   if (prores.size < 1000) throw new Error('ProRes file is empty.');
+  const pcmSourceScript = [
+    'import subprocess,sys',
+    'from pathlib import Path',
+    'from content_engine.ffmpeg import FFmpeg',
+    'f=FFmpeg(Path.cwd()).binary',
+    'def decode(path):',
+    '    return subprocess.check_output([f,"-v","error","-i",path,"-map","0:a:0","-ac","2","-ar","48000","-f","s16le","pipe:1"])',
+    'original=decode(sys.argv[1])',
+    'delivered=decode(sys.argv[2])',
+    'assert len(original) == len(delivered), (len(original),len(delivered))',
+    'assert original == delivered, "ProRes audio is not a bit-exact decode of the preserved PCM mix"',
+    'print("PCM source is bit-exact")',
+  ].join('\n');
+  const pcmSource = spawnSync('python', ['-c', pcmSourceScript, path.join(projectRoot, 'mixed-audio.wav'), path.join(projectRoot, 'delivery', project.media.delivery.fileName)], { cwd: root, encoding: 'utf8' });
+  if (pcmSource.status !== 0) throw new Error(pcmSource.stderr);
   const colorCheck = spawnSync('python', ['-c', 'import subprocess,sys; from pathlib import Path; from content_engine.ffmpeg import FFmpeg; f=FFmpeg(Path.cwd()).binary; files=sys.argv[1:]; lines=[]; [(lines.extend([line.strip() for line in subprocess.run([f,"-hide_banner","-i",file],capture_output=True,text=True).stderr.splitlines() if "Stream " in line and "Video:" in line])) for file in files]; assert len(lines)==len(files), lines; assert all("bt709" in line.lower() and "unknown" not in line.lower() for line in lines), lines; print("\\n".join(lines))', path.join(projectRoot, 'master.mp4'), path.join(projectRoot, 'delivery', 'web-branded-4k.mp4'), path.join(projectRoot, 'delivery', project.media.delivery.fileName)], { cwd: root, encoding: 'utf8' });
   if (colorCheck.status !== 0) throw new Error(`Complete BT.709 metadata missing: ${colorCheck.stderr}`);
+
+  // Version snapshots intentionally preserve the prior approved state for comparison.
+  // Restoring one must nevertheless invalidate every public approval artifact.
+  const versions = await (await fetch(`${api}/api/content-projects/${project.id}/versions`)).json();
+  const approvedSnapshot = versions.find((version) => version.reason === 'Before delivery export');
+  if (!approvedSnapshot) throw new Error('No approved pre-delivery snapshot was available for restore testing.');
+  const restoredVersionResponse = await fetch(`${api}/api/content-projects/${project.id}/versions/${approvedSnapshot.id}/restore`, { method: 'POST' });
+  project = await restoredVersionResponse.json();
+  if (!restoredVersionResponse.ok) throw new Error(JSON.stringify(project));
+  const restoredVersionPackage = JSON.parse(await readFile(path.join(projectRoot, 'package.json'), 'utf8'));
+  const restoredVersionProvenance = JSON.parse(await readFile(path.join(projectRoot, 'provenance.json'), 'utf8'));
+  if (project.studioApproval || restoredVersionPackage.studioRelease || restoredVersionProvenance.humanApproval || existsSync(path.join(projectRoot, 'studio-release.json'))) {
+    throw new Error('Version restore retained stale approval in project, package, provenance, or release artifacts.');
+  }
 
   const backupResponse = await fetch(`${api}${project.backupUrl}`);
   const backup = Buffer.from(await backupResponse.arrayBuffer());
@@ -108,6 +173,12 @@ try {
   const restoredVideo = await fetch(`${api}${restored.videoUrl}`);
   if (!restoredVideo.ok || (await restoredVideo.arrayBuffer()).byteLength < 1000) throw new Error('Restored master cannot be opened.');
   if (restored.studioApproval !== null) throw new Error('Restored production retained stale human approval.');
+  const restoredRoot = path.join(dataDir, 'content_engine', 'projects', restored.id);
+  const restoredPackage = JSON.parse(await readFile(path.join(restoredRoot, 'package.json'), 'utf8'));
+  const restoredProvenance = JSON.parse(await readFile(path.join(restoredRoot, 'provenance.json'), 'utf8'));
+  if (restoredPackage.studioRelease || restoredProvenance.humanApproval || existsSync(path.join(restoredRoot, 'studio-release.json'))) {
+    throw new Error('Backup restore retained approval in package, provenance, or release artifacts.');
+  }
 
   const healthResponse = await fetch(`${api}/api/content-engine/health`);
   const health = await healthResponse.json();
@@ -127,6 +198,10 @@ try {
     socialDimensions: [1280, 720],
     verified4KDimensions: [3840, 2160],
     deliveryZipFiles: Number(zipCheck.stdout.trim()),
+    zipChecksumsVerified: true,
+    cleanMasterApprovalBinding: true,
+    proresPcmSourceBitExact: true,
+    versionRestoreInvalidatesApprovalEverywhere: true,
     proresBytes: prores.size,
     backupRestoredAs: restored.id,
   };

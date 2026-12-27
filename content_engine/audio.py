@@ -107,7 +107,18 @@ class AudioMixer:
             index = len(sources) - 1
             filters.append(f"[{index}:a]aresample=48000,volume={self._volume(settings['effectsVolume'])}[effects]")
             mix_labels.append("[effects]")
-        filters.append(f"{''.join(mix_labels)}amix=inputs={len(mix_labels)}:normalize=0,atrim=0:{spec.duration},highpass=f=35,lowpass=f=16000,loudnorm=I={loudness}:TP=-1.5:LRA=11[out]")
+        exact_samples = spec.duration * 48000
+        # amix/atrim cannot lengthen a short uploaded stem. Pad and trim AFTER all
+        # processing as well, in exact samples, so a short music/effects upload can
+        # never shorten the PCM master or (through ffmpeg -shortest) the picture.
+        filters.append(
+            f"{''.join(mix_labels)}amix=inputs={len(mix_labels)}:normalize=0,"
+            f"apad=whole_len={exact_samples},atrim=end_sample={exact_samples},"
+            f"highpass=f=35,lowpass=f=16000,loudnorm=I={loudness}:TP=-1.5:LRA=11,"
+            # loudnorm runs internally at 192 kHz. Return to 48 kHz BEFORE applying
+            # sample counts, or N samples represents N/4 seconds rather than N/48,000.
+            f"aresample=48000,apad=whole_len={exact_samples},atrim=end_sample={exact_samples}[out]"
+        )
         command = [self.ffmpeg, "-hide_banner", "-loglevel", "error", "-y"]
         for source in sources:
             command.extend(["-i", str(source)])

@@ -42,6 +42,9 @@ try {
   project = await waitFor(project.id, 'awaiting-approval');
   if (project.videoUrl) throw new Error('Rendering began before approval.');
   project.package.shots[0].headline = 'Director approved headline';
+  // This test deliberately covers INDEPENDENT selective regeneration. Linked-shot
+  // dependency expansion has its own dedicated acceptance in regeneration_correctness.mjs.
+  for (const shot of project.package.shots.slice(1)) shot.continuity_mode = 'text-only';
   const approved = await fetch(`${api}/api/content-projects/${project.id}/approve`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ package: project.package }),
   });

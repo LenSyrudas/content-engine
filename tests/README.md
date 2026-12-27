@@ -6,12 +6,13 @@
 - `npm run test:node` — the curated offline Node suites (no GPU, no live/local model
   services, no multi-GB installs, no remote providers). In order:
   `autopilot_controls.mjs`, `managed_free_services.mjs`, `content_engine_integration.mjs`,
-  `autonomous_workflow.mjs`, `review_workflow.mjs`, `studio_assets.mjs`,
+  `autonomous_workflow.mjs`, `review_workflow.mjs`, `regeneration_correctness.mjs`, `studio_assets.mjs`,
   `reliability_workflow.mjs`, `delivery_workflow.mjs`, `custom_duration.mjs`,
   `editorial_retiming.mjs`, `ai_content_workflow.mjs`, `local_ai_workflow.mjs`,
-  `free_local_provider_workflow.mjs`, then `node --test tests/vram_profile.test.mjs`.
+  `free_local_provider_workflow.mjs`, then `node --test tests/vram_profile.test.mjs`,
+  `tests/ltx23_registry.test.mjs`, and `tests/ltx25_registry.test.mjs`.
 - `npm run test:python` — the full unittest tier:
-  `.runtime\python\python.exe -m unittest discover -s tests -p "test_*.py"` (119 tests).
+  `.runtime\python\python.exe -m unittest discover -s tests -p "test_*.py"` (122 tests).
   Windows note: the interpreter path must use backslashes — cmd.exe does not resolve
   `.runtime/python/python.exe`. The bundled runtime in `.runtime/python` is required.
 

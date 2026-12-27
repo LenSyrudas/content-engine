@@ -139,8 +139,12 @@ class ContentEngine:
         finishing_look = package.get("finishing", {}).get("look", "filmic")
         media = CinematicRenderer(self.project_root).render(job_root, spec, shots, package["sound"], progress, shot_indexes, package.get("audio"), resume, finishing_look)
         screenplay = [f"{package['title']}\n{package['logline']}\n"]
+        spoken_text_by_shot = media.get("audio", {}).get("spokenTextByShot") or {}
         for shot in shots:
-            screenplay.extend([f"\n{shot.number:02d} · {shot.supporting_text} · {shot.duration:g}s", shot.headline, shot.voiceover, f"CAMERA: {shot.camera}", f"VISUAL: {shot.visual_prompt}"])
+            # The delivered screenplay must describe the audible cut, not restore words
+            # that narration fitting removed from the soundtrack and captions.
+            audible_voiceover = spoken_text_by_shot.get(str(shot.number), shot.voiceover)
+            screenplay.extend([f"\n{shot.number:02d} · {shot.supporting_text} · {shot.duration:g}s", shot.headline, audible_voiceover, f"CAMERA: {shot.camera}", f"VISUAL: {shot.visual_prompt}"])
         (job_root / "screenplay.txt").write_text("\n".join(screenplay), encoding="utf-8")
         package["media"] = media
         package["agents"] = states

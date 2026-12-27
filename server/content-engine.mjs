@@ -268,6 +268,27 @@ export async function registerContentEngine(app, context) {
     }
   }
 
+  async function invalidateStudioApproval(project) {
+    // Every content mutation uses one scrub path. Clearing only project.json used to
+    // leave downloadable package/provenance files claiming an approval that no longer exists.
+    const root = path.join(projectsRoot, project.id);
+    project.studioApproval = null;
+    if (project.package) delete project.package.studioRelease;
+    await rm(path.join(root, 'studio-release.json'), { force: true });
+    if (project.package) await writeFile(path.join(root, 'package.json'), JSON.stringify(project.package, null, 2));
+    const provenancePath = path.join(root, 'provenance.json');
+    if (existsSync(provenancePath)) {
+      try {
+        const provenance = JSON.parse(await readFile(provenancePath, 'utf8'));
+        provenance.humanApproval = null;
+        provenance.approvalNotice = 'No human release approval is recorded. Review and approve the current production again before final delivery.';
+        await writeFile(provenancePath, JSON.stringify(provenance, null, 2));
+      } catch (error) {
+        throw new Error(`Could not invalidate the previous release provenance: ${error.message}`);
+      }
+    }
+  }
+
   async function readProject(id) {
     if (!/^[a-f0-9-]{36}$/.test(id)) return null;
     try {
@@ -377,11 +398,7 @@ export async function registerContentEngine(app, context) {
         return;
       }
       project.operation = { phase, shotNumbers };
-      if (['render', 'audio', 'finish'].includes(phase)) {
-        project.studioApproval = null;
-        if (project.package) delete project.package.studioRelease;
-        await rm(path.join(projectsRoot, project.id, 'studio-release.json'), { force: true });
-      }
+      if (['render', 'audio', 'finish'].includes(phase)) await invalidateStudioApproval(project);
       project.status = 'running';
       project.queueState = 'queued';
       project.progress = { stage: 'queue', percent: 0, message: pendingJobs.length ? `Queued behind ${pendingJobs.length} production${pendingJobs.length === 1 ? '' : 's'}` : 'Preparing production…' };
@@ -573,6 +590,48 @@ export async function registerContentEngine(app, context) {
     });
     if (retimed && totalFrames !== duration * 24) throw new Error(`Retimed shots must total exactly ${duration} seconds in whole 24 fps frames.`);
     return { ...previous, title: String(candidate.title || previous.title).slice(0, 180), logline: String(candidate.logline || previous.logline).slice(0, 1000), shots: candidate.shots };
+  }
+
+  function shotPictureSignature(shot) {
+    // Voiceover changes rebuild the mix/captions but do not dirty the picture. Every
+    // other editable shot field can affect a plate, overlay, reference, or native clip.
+    return JSON.stringify(Object.fromEntries(Object.entries(shot)
+      .filter(([key]) => key !== 'voiceover')
+      .sort(([left], [right]) => left.localeCompare(right))));
+  }
+
+  function resolveRegenerationShots(candidate, previous, requested, spec = {}) {
+    const requestedSet = new Set(requested);
+    const pictureDirty = candidate.shots
+      .filter((shot, index) => shotPictureSignature(shot) !== shotPictureSignature(previous.shots[index]))
+      .map((shot) => shot.number);
+    const omitted = pictureDirty.filter((number) => !requestedSet.has(number));
+    if (omitted.length) {
+      throw new Error(`Picture-affecting edits also require shot ${omitted.join(', ')}. Select every edited picture shot, or revert those edits before regenerating. Voiceover-only edits do not require picture selection.`);
+    }
+    const expanded = new Set(requestedSet);
+    // Repeat to a fixed point: each regenerated previous-frame/keyframe reference can
+    // invalidate the next shot. An automatic first-shot anchor similarly affects all
+    // later shots that explicitly use it.
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (let index = 0; index < candidate.shots.length - 1; index += 1) {
+        if (!expanded.has(index + 1)) continue;
+        const next = candidate.shots[index + 1];
+        const previousLinked = ['previous-and-anchor', 'previous-only'].includes(next.continuity_mode);
+        const keyframeLinked = spec.useAiImages && spec.consistencyMode === 'high';
+        const automaticAnchorLinked = expanded.has(1)
+          && Number(spec.subjectAnchorStrength) > 0
+          && !spec.subjectAnchorAsset
+          && ['previous-and-anchor', 'anchor-only'].includes(next.continuity_mode);
+        if ((previousLinked || keyframeLinked || automaticAnchorLinked) && !expanded.has(index + 2)) {
+          expanded.add(index + 2);
+          changed = true;
+        }
+      }
+    }
+    return [...expanded].sort((left, right) => left - right);
   }
 
   // Snapshot pruning reports the bytes it frees; multi-GB copies must not disappear silently.
@@ -1123,10 +1182,12 @@ export async function registerContentEngine(app, context) {
     // finished scenes rerender from their completed checkpoints.
     if (!project?.package || !['completed', 'failed', 'cancelled'].includes(project.status)) return res.status(409).json({ error: 'Finish or fail a production before regenerating shots.' });
     try {
-      const selected = [...new Set((req.body.shotNumbers || []).map(Number))].filter((number) => Number.isInteger(number) && number >= 1 && number <= project.package.shots.length);
-      if (!selected.length) return res.status(400).json({ error: 'Select at least one shot to regenerate.' });
+      const requested = [...new Set((req.body.shotNumbers || []).map(Number))].filter((number) => Number.isInteger(number) && number >= 1 && number <= project.package.shots.length);
+      if (!requested.length) return res.status(400).json({ error: 'Select at least one shot to regenerate.' });
+      const validated = validatePackage(req.body.package || project.package, project.package);
+      const selected = resolveRegenerationShots(validated, project.package, requested, project.spec);
       await createVersion(project, `Before regenerating shot ${selected.join(', ')}`);
-      project.package = validatePackage(req.body.package || project.package, project.package);
+      project.package = validated;
       await writeFile(path.join(projectsRoot, project.id, 'package.json'), JSON.stringify(project.package, null, 2));
       project.status = 'running';
       await saveProject(project);
@@ -1156,11 +1217,12 @@ export async function registerContentEngine(app, context) {
       project.studioApproval = null;
       if (project.package) delete project.package.studioRelease;
       project.status = record.media ? 'completed' : 'awaiting-approval';
-      await writeFile(path.join(root, 'package.json'), JSON.stringify(project.package, null, 2));
       for (const name of ['frames', 'clips', 'inputs', 'delivery', 'master.mp4', 'smooth-master.mp4', 'clean-master.mp4', 'poster.jpg', 'original-score.wav', 'captions.srt', 'mixed-audio.wav', 'spec.json', 'autonomous-brief.json', 'provenance.json', 'continuity-report.json', 'content-machine.json', 'post-copy.txt', 'screenplay.txt']) {
         await rm(path.join(root, name), { recursive: true, force: true });
         if (existsSync(path.join(versionRoot, name))) await cp(path.join(versionRoot, name), path.join(root, name), { recursive: true, force: true });
       }
+      // Scrub AFTER restoring files: the snapshot's own provenance may contain the old approval.
+      await invalidateStudioApproval(project);
       await saveProject(project);
       res.json(publicProject(project));
     } catch (error) { res.status(400).json({ error: error.message }); }
@@ -1189,9 +1251,8 @@ export async function registerContentEngine(app, context) {
         rightsConfirmed: true, uploadedAt: new Date().toISOString(),
       },
     };
-    project.studioApproval = null;
     project.package.audio = { ...(project.package.audio || {}), [`${req.params.kind}Asset`]: name };
-    await writeFile(path.join(projectsRoot, project.id, 'package.json'), JSON.stringify(project.package, null, 2));
+    await invalidateStudioApproval(project);
     await saveProject(project);
     res.json(publicProject(project));
   });
@@ -1238,11 +1299,19 @@ export async function registerContentEngine(app, context) {
       if (!declarations.intendedUse || !['ai-generated', 'ai-assisted', 'no-generative-ai'].includes(declarations.aiDisclosure)) return res.status(400).json({ error: 'Declare the intended use and accurate AI disclosure.' });
       if (!declarations.assetTalentConsent || declarations.rightsReviewStatus !== 'reviewed') return res.status(400).json({ error: 'Rights, licenses, and talent/voice consent must be reviewed before release.' });
       if (!approver || requiredChecks.some((key) => !checklist[key])) return res.status(400).json({ error: 'An authorized approver must complete picture, sound, accessibility, rights/consent, and legal review.' });
-      const masterSha256 = await hashFile(path.join(projectsRoot, project.id, 'master.mp4'));
-      project.declarations = declarations;
-      project.studioApproval = { approver, approvedAt: new Date().toISOString(), checklist, masterSha256 };
-      project.package.studioRelease = { declarations, humanApproval: project.studioApproval };
       const root = path.join(projectsRoot, project.id);
+      const artifactSha256 = Object.fromEntries(await Promise.all([
+        ['master', 'master.mp4'],
+        ['cleanMaster', 'clean-master.mp4'],
+        ['mixedAudio', 'mixed-audio.wav'],
+        ['captions', 'captions.srt'],
+      ].map(async ([key, name]) => [key, await hashFile(path.join(root, name))])));
+      project.declarations = declarations;
+      project.studioApproval = {
+        approver, approvedAt: new Date().toISOString(), checklist,
+        masterSha256: artifactSha256.master, artifactSha256,
+      };
+      project.package.studioRelease = { declarations, humanApproval: project.studioApproval };
       await writeFile(path.join(root, 'studio-release.json'), JSON.stringify(project.package.studioRelease, null, 2));
       await writeFile(path.join(root, 'package.json'), JSON.stringify(project.package, null, 2));
       const provenancePath = path.join(root, 'provenance.json');
@@ -1264,9 +1333,7 @@ export async function registerContentEngine(app, context) {
     try {
       await createVersion(project, 'Before finishing look change');
       project.package.finishing = { look };
-      project.studioApproval = null;
-      delete project.package.studioRelease;
-      await writeFile(path.join(projectsRoot, project.id, 'package.json'), JSON.stringify(project.package, null, 2));
+      await invalidateStudioApproval(project);
       project.status = 'running';
       await saveProject(project);
       runSafely(() => startProject(project, 'finish'), { productionId: project.id });
@@ -1278,8 +1345,6 @@ export async function registerContentEngine(app, context) {
     const project = await readProject(req.params.id);
     if (!project?.package || project.status !== 'completed') return res.status(409).json({ error: 'Finish a master before creating delivery exports.' });
     if (!project.studioApproval?.approvedAt) return res.status(409).json({ error: 'Complete the human picture, sound, accessibility, rights/consent, and legal release gate before final delivery export.' });
-    const approvedMaster = await hashFile(path.join(projectsRoot, project.id, 'master.mp4'));
-    if (approvedMaster !== project.studioApproval.masterSha256) return res.status(409).json({ error: 'The master changed after approval. Review and approve the current master again.' });
     const requested = req.body.delivery || {};
     const delivery = {
       preset: ['social', 'web', 'prores'].includes(requested.preset) ? requested.preset : 'social',
@@ -1287,6 +1352,20 @@ export async function registerContentEngine(app, context) {
       captions: requested.captions === 'burned' ? 'burned' : 'sidecar',
       picture: requested.picture === 'branded' ? 'branded' : 'clean',
     };
+    const expected = project.studioApproval.artifactSha256;
+    if (!expected?.master || !expected?.cleanMaster || !expected?.mixedAudio || !expected?.captions) {
+      return res.status(409).json({ error: 'This approval predates complete artifact review. Review and approve both masters, mixed audio, and captions again before exporting.' });
+    }
+    const root = path.join(projectsRoot, project.id);
+    const selectedName = delivery.picture === 'clean' ? 'cleanMaster' : 'master';
+    const artifactNames = { master: 'master.mp4', cleanMaster: 'clean-master.mp4', mixedAudio: 'mixed-audio.wav', captions: 'captions.srt' };
+    for (const [key, name] of Object.entries(artifactNames)) {
+      const currentHash = await hashFile(path.join(root, name));
+      if (currentHash !== expected[key]) {
+        const label = key === selectedName ? `The requested ${delivery.picture} master` : `The approved ${name}`;
+        return res.status(409).json({ error: `${label} changed after approval. Review and approve the current production again.` });
+      }
+    }
     try {
       await createVersion(project, 'Before delivery export');
       project.package.deliverySettings = delivery;

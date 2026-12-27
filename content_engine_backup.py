@@ -110,10 +110,21 @@ def restore_backup(archive: Path, projects_root: Path) -> dict:
         })
         if isinstance(project.get("package"), dict):
             project["package"].pop("studioRelease", None)
+        package_path = temporary / "package.json"
+        if package_path.is_file():
+            package = json.loads(package_path.read_text(encoding="utf-8"))
+            package.pop("studioRelease", None)
+            package_path.write_text(json.dumps(package, indent=2), encoding="utf-8")
         (temporary / "project.json").write_text(json.dumps(project, indent=2), encoding="utf-8")
         (temporary / "result.json").unlink(missing_ok=True)
         (temporary / "progress.json").unlink(missing_ok=True)
         (temporary / "studio-release.json").unlink(missing_ok=True)
+        provenance_path = temporary / "provenance.json"
+        if provenance_path.is_file():
+            provenance = json.loads(provenance_path.read_text(encoding="utf-8"))
+            provenance["humanApproval"] = None
+            provenance["approvalNotice"] = "No human release approval is recorded. Final delivery requires a new review of this restored production."
+            provenance_path.write_text(json.dumps(provenance, indent=2), encoding="utf-8")
         temporary.rename(destination)
         return {"status": "completed", "id": new_id}
     except Exception:

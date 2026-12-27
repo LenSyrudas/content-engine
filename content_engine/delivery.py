@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .ffmpeg import FFmpeg
-from .models import ProductionSpec, Shot
+from .models import ProductionSpec
 
 
 UHD_DIMENSIONS = {
@@ -50,6 +50,7 @@ class DeliveryExporter:
         source = job_root / ("clean-master.mp4" if picture == "clean" else "master.mp4")
         if not source.exists():
             raise RuntimeError(f"The {picture} master is missing. Regenerate the production before exporting.")
+        self._verify_approved_sources(job_root, picture, approval)
         dimensions = spec.dimensions if resolution == "source" else UHD_DIMENSIONS[spec.aspect_ratio]
         suffix = "mov" if preset == "prores" else "mp4"
         stem = f"{preset}-{picture}{'-4k' if resolution == '4k' else ''}"
@@ -71,6 +72,13 @@ class DeliveryExporter:
         if passthrough:
             command.extend(["-c", "copy", "-movflags", "+faststart"])
         else:
+            # Every re-encode sources audio from the preserved PCM mix, never by
+            # decoding the H.264 master's lossy AAC. This is especially important for
+            # ProRes/PCM editorial delivery and also avoids needless AAC → AAC loss.
+            mixed_source = job_root / "mixed-audio.wav"
+            if not mixed_source.is_file():
+                raise RuntimeError("The preserved PCM mix is missing. Remaster audio before exporting.")
+            command.extend(["-i", str(mixed_source), "-map", "0:v:0", "-map", "1:a:0", "-af", "aresample=48000"])
             if filters:
                 command.extend(["-vf", ",".join(filters)])
             if preset == "prores":
@@ -135,10 +143,39 @@ class DeliveryExporter:
         with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as bundle:
             for file in archive_files:
                 bundle.write(file, file.name, compress_type=zipfile.ZIP_STORED if file.suffix.lower() in stored_types else zipfile.ZIP_DEFLATED)
-        metadata["archiveBytes"] = archive.stat().st_size
-        (delivery / "delivery-manifest.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
+        # The manifest is finalized before SHA256SUMS and ZIP creation. Do not rewrite it
+        # afterward: archive size belongs to the container, not the checksummed payload.
         progress({"stage": "complete", "percent": 100, "message": "Delivery exports, captions, checksums, and ZIP are ready"})
         return metadata
+
+    @classmethod
+    def _verify_approved_sources(cls, job_root: Path, picture: str, approval: dict[str, Any]) -> None:
+        """Bind direct/Python exports to the same reviewed artifacts as the server gate.
+
+        Older approvals predate artifact hashes and are admitted only for compatibility;
+        new server-side approvals always include every file checked here.
+        """
+        expected = approval.get("artifactSha256") or {}
+        names = {
+            "master": "master.mp4",
+            "cleanMaster": "clean-master.mp4",
+            "mixedAudio": "mixed-audio.wav",
+            "captions": "captions.srt",
+        }
+        for key, name in names.items():
+            digest = expected.get(key)
+            if not digest:
+                if key in {"master", "cleanMaster"} and not expected:
+                    continue  # Legacy approval: the API requires re-approval on next export.
+                if key in {"master", "cleanMaster"}:
+                    raise RuntimeError("This approval does not cover both picture masters. Review and approve the current production again.")
+                continue
+            source = job_root / name
+            if not source.is_file() or cls._file_sha256(source) != digest:
+                raise RuntimeError(f"The approved {name} changed or is missing. Review and approve the current production again.")
+        selected_key = "cleanMaster" if picture == "clean" else "master"
+        if expected and not expected.get(selected_key):
+            raise RuntimeError(f"The recorded approval does not cover the {picture} master. Approve that picture before exporting it.")
 
     @staticmethod
     def _file_sha256(path: Path) -> str:
@@ -150,18 +187,29 @@ class DeliveryExporter:
 
     @staticmethod
     def _caption_files(job_root: Path, delivery: Path, package: dict[str, Any], dimensions: tuple[int, int]) -> None:
-        shots = [Shot(**shot) for shot in package["shots"]]
         srt = job_root / "captions.srt"
         shutil.copy2(srt, delivery / "captions.srt")
         vtt = "WEBVTT\n\n" + re.sub(r"(\d{2}:\d{2}:\d{2}),(\d{3})", r"\1.\2", srt.read_text(encoding="utf-8"))
         (delivery / "captions.vtt").write_text(vtt, encoding="utf-8")
 
-        def timestamp(seconds: float) -> str:
-            centiseconds = int(round(seconds * 100))
-            hours, centiseconds = divmod(centiseconds, 360000)
-            minutes, centiseconds = divmod(centiseconds, 6000)
-            secs, centiseconds = divmod(centiseconds, 100)
-            return f"{hours}:{minutes:02d}:{secs:02d}.{centiseconds:02d}"
+        def ass_timestamp(value: str) -> str:
+            match = re.fullmatch(r"(\d{2}):(\d{2}):(\d{2}),(\d{3})", value.strip())
+            if not match:
+                raise RuntimeError(f"Invalid SRT caption timestamp: {value!r}")
+            hours, minutes, seconds, milliseconds = (int(part) for part in match.groups())
+            return f"{hours}:{minutes:02d}:{seconds:02d}.{milliseconds // 10:02d}"
+
+        # SRT is the canonical post-narration-fit cue model. Generating ASS from the
+        # original shot voiceover can display words that were trimmed from the audio.
+        cue_pattern = re.compile(
+            r"^\s*\d+\s*\n(\d{2}:\d{2}:\d{2},\d{3})\s+-->\s+(\d{2}:\d{2}:\d{2},\d{3})\s*\n(.*?)(?=\n\s*\n|\Z)",
+            re.MULTILINE | re.DOTALL,
+        )
+        canonical_cues = [
+            (ass_timestamp(start), ass_timestamp(end), text.strip().replace("\r", "").replace("\n", "\\N"))
+            for start, end, text in cue_pattern.findall(srt.read_text(encoding="utf-8"))
+            if text.strip()
+        ]
 
         width, height = dimensions
         margin_x = int(width * 0.08)
@@ -180,12 +228,8 @@ Style: Caption,Arial,{max(22, int(height * 0.042))},&H00FFFFFF,&H00FFFFFF,&H0010
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
-        events = []
-        at = 0.0
-        for shot in shots:
-            end = at + shot.duration
-            text = shot.voiceover.replace("\r", " ").replace("\n", "\\N")
-            if text.strip():
-                events.append(f"Dialogue: 0,{timestamp(at)},{timestamp(end)},Caption,,0,0,0,,{text}")
-            at = end
+        events = [
+            f"Dialogue: 0,{start},{end},Caption,,0,0,0,,{text}"
+            for start, end, text in canonical_cues
+        ]
         (delivery / "captions.ass").write_text(header + "\n".join(events) + "\n", encoding="utf-8-sig")

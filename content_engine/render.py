@@ -112,7 +112,7 @@ class CinematicRenderer:
                         if previous_keyframe.exists():
                             init_image = previous_keyframe
                     source = self.comfy.generate_image(
-                        shot.visual_prompt, spec.aspect_ratio, ai_path, seed=index + 1,
+                        shot.visual_prompt, spec.aspect_ratio, ai_path, seed=shot.seed,
                         init_image=init_image,
                         denoise=float(os.environ.get("CONTENT_ENGINE_KEYFRAME_REFINE", "0.68")) if init_image else 1.0,
                     )
@@ -285,7 +285,10 @@ class CinematicRenderer:
                     native_target = clean_clips_dir / f"shot-{index + 1:02d}-native.mp4"
                     shutil.copy2(clean_target, native_target)
                     details["nativeVideoName"] = native_target.name
-                    if index == 0 and subject_anchor is None and spec.subject_anchor_strength > 0 and not spec.subject_anchor_asset:
+                    if index == 0 and spec.subject_anchor_strength > 0 and not spec.subject_anchor_asset:
+                        # A regenerated opening shot establishes a new automatic anchor. Later
+                        # dependent shots are rerendered by the server's continuity closure;
+                        # never keep conditioning them on the previous revision's opening frame.
                         subject_anchor = frames_dir / "subject-anchor.png"
                         self._extract_reference_frame(native_target, subject_anchor)
                         subject_anchor_source = "first-shot-first-frame"
@@ -340,6 +343,12 @@ class CinematicRenderer:
             self._extract_reference_frame(clean_master, job_root / "poster.jpg")
         continuity_report = self._continuity_report(job_root, spec, shots, clean_clips_dir, blend_seams)
         continuity_warnings = []
+        trimmed_narration = audio_metadata.get("narrationTrimmedShots") or []
+        if trimmed_narration:
+            continuity_warnings.append(
+                f"Narration was shortened to fit shots {', '.join(str(number) for number in trimmed_narration)}. "
+                "Review and rewrite those lines or retime the edit before release; captions contain only the audible text."
+            )
         reviews = [{"shot": item["shot"], **item["qualityReview"]} for item in generated_clips if "qualityReview" in item]
         reviews.sort(key=lambda review: review["shot"])
         for review in reviews:
@@ -484,7 +493,10 @@ class CinematicRenderer:
             baseline = (previous["_motionTotal"] + following["_motionTotal"]) / comparisons if comparisons else 0.0
             ratio = difference / baseline if baseline > 0.000001 else None
             next_shot = shots[len(boundaries) + 1]
-            cut = spec.wan_movie and (next_shot.continuity_mode == "text-only" or bool(next_shot.reference_asset))
+            # Intentional fresh compositions are cuts on every backend, not only Wan.
+            # Treating an LTX text-only/reference reset as a continuity defect floods the
+            # review report with false positives and hides the boundaries that matter.
+            cut = next_shot.continuity_mode == "text-only" or bool(next_shot.reference_asset)
             needs_review = not cut and difference > 0.1 and (ratio is None or ratio > review_threshold)
             motion = compare_boundary_motion(previous["temporal"], following["temporal"])
             if cut:

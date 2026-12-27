@@ -298,6 +298,14 @@ export default function ContentStudio({ health }) {
     finally { busyRef.current = false; setBusy(false); }
   }
 
+  function openProject(item) {
+    if (draftDirtyRef.current && item.id !== project?.id && !window.confirm('Open another production and discard unsaved shot and sound edits?')) return;
+    draftDirtyRef.current = false;
+    setProject(item);
+    setTab('shots');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
   async function deleteProject(item) {
     if (!window.confirm(`Delete “${item.package?.title || 'this production'}” and its local assets?`)) return;
     try {
@@ -345,6 +353,23 @@ export default function ContentStudio({ health }) {
   function updateShot(index, field, value) {
     draftDirtyRef.current = true;
     setDraftPackage((current) => ({ ...current, shots: current.shots.map((shot, shotIndex) => shotIndex === index ? { ...shot, [field]: value } : shot) }));
+    if ((complete || failedState) && field !== 'voiceover') {
+      const number = index + 1;
+      setSelectedShots((current) => current.includes(number) ? current : [...current, number]);
+    }
+  }
+
+  function updateAudioSettings(updater) {
+    draftDirtyRef.current = true;
+    setAudioSettings((current) => {
+      const next = typeof updater === 'function' ? updater(current) : updater;
+      // Sound settings are part of the same draft submitted for initial approval or
+      // regeneration. Previously they looked configured but the first render ignored them.
+      setDraftPackage((currentPackage) => currentPackage ? {
+        ...currentPackage, audio: { ...(currentPackage.audio || {}), ...next },
+      } : currentPackage);
+      return next;
+    });
   }
 
   function moveShot(index, offset) {
@@ -360,6 +385,7 @@ export default function ContentStudio({ health }) {
   }
 
   async function restoreVersion(id) {
+    if (draftDirtyRef.current && !window.confirm('Restore this version and discard unsaved shot and sound edits?')) return;
     try {
       const response = await fetch(`/api/content-projects/${project.id}/versions/${id}/restore`, { method: 'POST' });
       const data = await response.json();
@@ -377,6 +403,12 @@ export default function ContentStudio({ health }) {
       const response = await fetch(`/api/content-projects/${project.id}/audio/${kind}`, { method: 'PUT', headers: { 'Content-Type': file.type || 'application/octet-stream', 'X-File-Name': file.name, 'X-Rights-Confirmed': 'true', 'X-Asset-License': 'User-confirmed distribution license; verify in the human release gate', 'X-Asset-Provenance': `User-supplied desktop audio: ${file.name}` }, body: file });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error);
+      if (data.package?.audio) {
+        setAudioSettings((current) => ({ ...current, ...data.package.audio }));
+        setDraftPackage((current) => current ? {
+          ...current, audio: { ...(current.audio || {}), ...data.package.audio },
+        } : current);
+      }
       setProject(data);
     } catch (caught) { setError(caught.message); }
     finally { setBusy(false); }
@@ -505,7 +537,7 @@ export default function ContentStudio({ health }) {
             <div className="production-options">
               <div className="quality-toggle" aria-label="Render quality">
                 <button className={quality === 'draft' ? 'selected' : ''} onClick={() => setQuality('draft')}>Draft<span>Faster</span></button>
-                <button className={quality === 'cinema' ? 'selected' : ''} onClick={() => setQuality('cinema')}>Cinema<span>Full HD</span></button>
+                <button className={quality === 'cinema' ? 'selected' : ''} onClick={() => setQuality('cinema')}>Cinema<span>Full HD finish</span></button>
               </div>
               <label className={`ai-frame-toggle ${!engine?.imageConfigured ? 'unavailable' : ''}`} title={engine?.imageConfigured ? 'Generate original keyframes with local ComfyUI' : 'Install local ComfyUI (images & video) in AI provider setup to enable original image generation'}>
                 <input type="checkbox" checked={useAiImages} disabled={!engine?.imageConfigured} onChange={(event) => setUseAiImages(event.target.checked)} />
@@ -518,7 +550,7 @@ export default function ContentStudio({ health }) {
                 <option value="auto" disabled={!engine?.savedVideoWorkflow}>Automatic · saved workflow</option>
                 {Object.entries(engine?.localVideoModels || {}).map(([id, model]) => <option key={id} value={id} disabled={!model.installed}>{model.label}{model.installed ? '' : ' · not installed'}</option>)}
               </select>
-              <small>{videoModel === 'ltx25' ? 'Experimental · 22B audio-video with a Gemma-4 12B encoder. Lightricks states a 32 GB VRAM minimum, so expect heavy CPU offload and slow renders on 16 GB. Needs the ComfyUI-LTXVideo node pack and a video_ltx2_5_i2v template export (API format) saved as the video workflow.' : videoModel === 'wan22' ? 'NVIDIA CUDA · 20 draft or 30 cinema steps. Start with a short draft.' : videoModel === 'ltx13b' ? 'Distilled FP8 storage with FP32 compute and fixed 8-step sampling.' : videoModel === 'ltx2b' ? '8 draft or 20 cinema steps.' : 'Uses your saved ComfyUI workflow.'}</small>
+              <small>{videoModel === 'ltx25' ? 'Experimental · 22B audio-video with a Gemma-4 12B encoder. Lightricks states a 32 GB VRAM minimum, so expect heavy CPU offload and slow renders on 16 GB. Needs the ComfyUI-LTXVideo node pack and a video_ltx2_5_i2v template export (API format) saved as the video workflow.' : videoModel === 'wan22' ? 'NVIDIA CUDA · 20 draft or 30 cinema steps. Start with a short draft.' : videoModel === 'ltx13b' ? 'Distilled FP8 storage with FP32 compute and fixed 8-step sampling.' : videoModel === 'ltx2b' ? '8 draft or 20 cinema steps. Native generation is lower-resolution than the mastered output; Cinema is a Full HD finish, not native 1080p generation.' : 'Uses your saved ComfyUI workflow.'}</small>
             </label>}
             <p className="picture-engine-note">{videoMode === 'ai-video' ? `${videoModel === 'auto' ? 'Your saved ComfyUI workflow' : engine?.localVideoModels?.[videoModel]?.label || 'LTX'} generates new video clips for the approved shots on your own hardware; Content Engine masters them into the final film.` : useAiImages ? 'Local ComfyUI creates original frames, then the local engine animates and masters them.' : 'The local engine creates original motion-design plates, animation, sound, captions, and the final film without external services.'}</p>
             {videoMode === 'ai-video' && <div className="provider-options">
@@ -580,7 +612,7 @@ export default function ContentStudio({ health }) {
               </div>
             ) : complete ? (
               <div className="production-result">
-                <div className="result-kicker"><span><Check size={14} /></span> MASTER READY <small>{project.media?.durationSeconds}s · {project.smoothUrl ? '60 FPS INTERPOLATED' : '24 FPS'} · H.264</small></div>
+                <div className="result-kicker"><span><Check size={14} /></span> MASTER READY <small>{project.media?.durationSeconds}s · 24 FPS REVIEW MASTER{project.smoothUrl ? ' · 60 FPS INTERPOLATION AVAILABLE' : ''} · H.264</small></div>
                 {(() => {
                   const mode = project.media?.videoGenerationMode;
                   const keyframeWarnings = project.media?.aiKeyframeWarnings || [];
@@ -608,11 +640,12 @@ export default function ContentStudio({ health }) {
                   return null;
                 })()}
                 <div className={`master-frame ratio-${(project.spec.aspectRatio || aspectRatio).replace(':', '-').replace('.', '-')}`}>
-                  <video src={project.smoothUrl || project.videoUrl} poster={project.posterUrl} controls playsInline preload="metadata" />
+                  <video src={project.videoUrl} poster={project.posterUrl} controls playsInline preload="metadata" />
                 </div>
                 <div className="master-title"><div><small>{production.formatLabel}</small><h2>{production.title}</h2></div><span>{project.spec.aspectRatio}</span></div>
                 {production.autonomy && <div className="autonomous-brief"><span><WandSparkles size={15} /> AUTONOMOUS ORIGINAL · {production.autonomy.source}</span><p>{production.autonomy.concept.prompt}</p><small>{production.autonomy.creativeDirection ? `Your direction: ${production.autonomy.creativeDirection}` : 'Created from a blank canvas.'} The concept is frozen for retries. Human review is still required before release.</small><a href={`/api/content-projects/${project.id}/autonomous-brief`}><FileJson size={13} /> Download creative brief</a></div>}
                 {project.media?.continuity && <div className="continuity-review"><strong>Continuity screening: {project.media.continuity.status === 'pass' ? 'No boundary or temporal issues flagged' : project.media.continuity.status === 'review' ? `${project.media.continuity.reviewBoundaries} ${project.media.continuity.reviewBoundaries === 1 ? 'boundary' : 'boundaries'} · ${project.media.continuity.temporalReviewShots} ${project.media.continuity.temporalReviewShots === 1 ? 'shot' : 'shots'} · ${project.media.continuity.temporalReviewBoundaries} motion ${project.media.continuity.temporalReviewBoundaries === 1 ? 'transition' : 'transitions'} need review` : 'No motion to screen'}</strong>{project.media.continuity.seamBlending ? 'Six-frame seam dissolves applied. ' : 'Direct cuts preserved. '}{project.media.continuity.disclaimer} <a href={`/api/content-projects/${project.id}/continuity`}>Download continuity report</a></div>}
+                {!!project.media?.continuityWarnings?.length && <div className="generation-mode-warning" role="alert"><strong>Editorial review required before release</strong>{project.media.continuityWarnings.map((warning, index) => <small key={index}>{warning}</small>)}</div>}
                 {project.media?.frameTiming && <p className="picture-engine-note">
                   {project.media.frameTiming.verifiedFrames} frame timestamps verified at 24 fps · {project.media.frameTiming.repaired} frames smoothed
                 </p>}
@@ -630,7 +663,8 @@ export default function ContentStudio({ health }) {
                   </div>)}
                 </details>}
                 <div className="master-actions">
-                  {project.smoothUrl && <a className="primary-button" href={`/api/content-projects/${project.id}/smooth-download`}><Download size={17} /> Download 60 fps</a>}
+                  {project.smoothUrl && <a className="secondary-button" href={project.smoothUrl} target="_blank" rel="noreferrer"><Play size={17} /> Preview interpolated 60 fps</a>}
+                  {project.smoothUrl && <a className="secondary-button" href={`/api/content-projects/${project.id}/smooth-download`}><Download size={17} /> Download 60 fps</a>}
                   <a className={project.smoothUrl ? 'secondary-button' : 'primary-button'} href={project.downloadUrl}><Download size={17} /> {project.smoothUrl ? '24 fps master' : 'Download film'}</a>
                 </div>
               </div>
@@ -728,7 +762,7 @@ export default function ContentStudio({ health }) {
             })}<div className="revision-actions">{complete ? <button className="primary-button" disabled={busy || !selectedShots.length} onClick={() => submitRevision('regenerate')}><WandSparkles size={16} /> Regenerate {selectedShots.length || ''} selected shot{selectedShots.length === 1 ? '' : 's'}</button> : failedState ? <button className="primary-button" disabled={busy || !selectedShots.length} onClick={() => submitRevision('regenerate')}><RotateCcw size={16} /> Retry {selectedShots.length || ''} selected shot{selectedShots.length === 1 ? '' : 's'}</button> : <button className="primary-button" disabled={busy} onClick={() => submitRevision('approve')}><Check size={16} /> Approve & render</button>}</div></div>}
             {tab === 'script' && <div className="script-view"><div><small>LOGLINE</small><p>{production.logline}</p></div>{(production.shots || []).map((shot) => <div className="script-scene" key={shot.number}><small>SCENE {shot.number} · {shot.supporting_text}</small><h3>{shot.headline}</h3><p>{shot.voiceover}</p></div>)}<a className="text-download" href={`/api/content-projects/${project.id}/screenplay`}><Download size={14} /> Download screenplay</a></div>}
             {tab === 'post' && <div className="post-copy-view"><div className="post-copy-actions"><span>Ready for your channel</span><button className="secondary-button" onClick={copyPost}>{copied ? <Check size={15} /> : <Copy size={15} />}{copied ? 'Copied' : 'Copy post'}</button></div><p>{production.script?.caption}</p><strong>{production.script?.cta}</strong><div className="hashtags">{(production.script?.hashtags || []).map((tag) => <span key={tag}>{tag}</span>)}</div></div>}
-            {tab === 'sound' && <AudioStudio production={production} project={project} engine={engine} settings={audioSettings} setSettings={setAudioSettings} uploadAudio={uploadAudio} remixAudio={remixAudio} busy={busy} complete={complete} rightsConfirmed={audioRightsConfirmed} setRightsConfirmed={setAudioRightsConfirmed} />}
+            {tab === 'sound' && <AudioStudio production={production} project={project} engine={engine} settings={audioSettings} setSettings={updateAudioSettings} uploadAudio={uploadAudio} remixAudio={remixAudio} busy={busy} complete={complete} rightsConfirmed={audioRightsConfirmed} setRightsConfirmed={setAudioRightsConfirmed} />}
             {tab === 'delivery' && complete && <DeliveryStudio project={project} setProject={setProject} />}
           </div>
           </ErrorBoundary>
@@ -739,7 +773,7 @@ export default function ContentStudio({ health }) {
         <section className="library-section productions-library">
           <div className="section-heading"><div><Film size={18} /><h2>Recent productions</h2></div><span>{projects.length} {projects.length === 1 ? 'production' : 'productions'}</span></div>
           {projects.length ? <div className="production-list">{projects.slice(0, 8).map((item) => <div className="production-row" key={item.id}>
-            <button className="production-open" onClick={() => { setProject(item); setTab('shots'); window.scrollTo({ top: 0, behavior: 'smooth' }); }}>
+            <button className="production-open" onClick={() => openProject(item)}>
               <span className="production-thumb" style={item.posterUrl ? { backgroundImage: `url(${item.posterUrl})` } : undefined}><Film size={18} /></span>
               <span className="production-info"><strong>{item.package?.title || item.spec.prompt || (item.spec.autonomous ? 'Autonomous original · developing concept' : 'Untitled production')}</strong><small>{item.spec.contentType.replace('-', ' ')} · {item.spec.aspectRatio} · {item.spec.duration}s · {item.spec.style}</small></span>
               <span className={`job-status ${item.status}`}>{item.status === 'running' ? <LoaderCircle className="spin" size={12} /> : item.status === 'completed' ? <Check size={12} /> : <CircleAlert size={12} />}{item.status}</span>

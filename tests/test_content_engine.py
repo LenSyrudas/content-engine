@@ -8,6 +8,8 @@ import wave
 from pathlib import Path
 from unittest.mock import patch
 
+from PIL import Image
+
 from content_engine.models import AGENTS, ProductionSpec
 from content_engine.agents import Screenwriter, SoundDesigner, VisualDirector
 from content_engine.pipeline import ContentEngine
@@ -82,6 +84,28 @@ class ContentEngineTests(unittest.TestCase):
             self.assertEqual("content-machine/production-v1", manifest["schema"])
             for asset in manifest["assets"].values():
                 self.assertTrue((root / asset).exists(), asset)
+
+    def test_ai_keyframes_use_each_edited_shot_seed(self) -> None:
+        spec = ProductionSpec.from_dict({
+            "prompt": "A director controls every reference-frame seed",
+            "duration": 2, "quality": "draft", "aspectRatio": "16:9", "useAiImages": True,
+        })
+        seeds = []
+
+        def fake_generate_image(_self, _prompt, _aspect_ratio, target, seed, init_image=None, denoise=0.68):
+            seeds.append(seed)
+            Image.new("RGB", (64, 64), (seed % 255, 40, 80)).save(target)
+            return target
+
+        with tempfile.TemporaryDirectory(dir=PROJECT / "diagnostics") as temporary, patch.dict(os.environ, {"CONTENT_MACHINE_LLM_BASE_URL": "", "CONTENT_ENGINE_LOCAL_VOICE_BASE_URL": ""}), patch("content_engine.comfy.ComfyUIClient.generate_image", fake_generate_image):
+            root = Path(temporary)
+            engine = ContentEngine(PROJECT)
+            package = engine.plan(root, spec)["package"]
+            expected = [700 + index for index in range(len(package["shots"]))]
+            for shot, seed in zip(package["shots"], expected):
+                shot["seed"] = seed
+            engine.render(root, spec, package)
+        self.assertEqual(expected, seeds)
 
     def test_any_whole_second_duration_and_dynamic_shot_count(self) -> None:
         for duration, shot_count in ((1, 1), (75, 10), (3600, 480)):

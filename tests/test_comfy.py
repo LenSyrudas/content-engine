@@ -385,6 +385,8 @@ class ComfyClientTests(unittest.TestCase):
         self.assertIn("lower-right quadrant", shots[2]["cameraDirection"])
         self.assertIn("right-to-left", shots[2]["cameraDirection"])
         self.assertEqual(64, len(shots[2]["directionSha256"]))
+        report = json.loads((self.root / "continuity-report.json").read_text(encoding="utf-8"))
+        self.assertEqual("intentional-cut", report["boundaries"][0]["status"])
         self.assertNotIn("content_engine_ltx_reference", ComfyHandler.prompts[1])
         serialized = json.dumps(ComfyHandler.prompts[2])
         self.assertIn("CAMERA CONTRACT", serialized)

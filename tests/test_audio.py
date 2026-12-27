@@ -51,6 +51,28 @@ class AudioProductionTests(unittest.TestCase):
             self.assertEqual(4, len(list((root / "narration").glob("shot-??.wav"))))
             self.assertTrue((root / "master.mp4").stat().st_size > 1000)
 
+    def test_short_uploaded_music_is_padded_to_the_exact_production_length(self):
+        from content_engine.audio import AudioMixer
+        from content_engine.ffmpeg import FFmpeg
+        from content_engine.models import Shot
+
+        spec = ProductionSpec.from_dict({"prompt": "A full-length scene with a short licensed music stem", "duration": 8, "quality": "draft", "aspectRatio": "16:9"})
+        shot = Shot(number=1, duration=8, headline="", supporting_text="", voiceover="", visual_prompt="A quiet room", camera="Locked off", motion="Still", transition="Cut")
+        with tempfile.TemporaryDirectory(dir=PROJECT / "diagnostics") as temporary:
+            root = Path(temporary)
+            (root / "inputs").mkdir()
+            short_music = root / "inputs" / "short.wav"
+            synthetic_speech(None, "short", "none", short_music)
+            score = root / "score.wav"
+            synthetic_speech(None, "score", "none", score)
+            _, metadata = AudioMixer(FFmpeg(PROJECT).binary).mix(
+                root, spec, [shot], {"narrationMode": "none", "musicAsset": short_music.name}, score,
+            )
+            self.assertEqual("Uploaded licensed asset", metadata["musicSource"])
+            with wave.open(str(root / "mixed-audio.wav"), "rb") as mixed:
+                self.assertEqual(48000, mixed.getframerate())
+                self.assertEqual(8 * 48000, mixed.getnframes())
+
     def test_long_narration_uses_concat_assembly(self):
         from content_engine.audio import AudioMixer
         from content_engine.ffmpeg import FFmpeg
