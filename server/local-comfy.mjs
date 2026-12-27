@@ -83,20 +83,30 @@ function managedComfyProcessId(endpoint, managedPythonPaths) {
   const script = [
     `$c = Get-NetTCPConnection -LocalPort ${port} -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1;`,
     'if (-not $c) { exit 0 };',
-    '$p = Get-CimInstance Win32_Process -Filter "ProcessId=$($c.OwningProcess)";',
-    'if ($p -and $p.CommandLine) { Write-Output ("{0}|{1}" -f $p.ProcessId, $p.CommandLine) }',
+    '$processId = [int]$c.OwningProcess;',
+    '$p = Get-CimInstance Win32_Process -Filter "ProcessId=$processId";',
+    '$exe = "";',
+    'try { $exe = (Get-Process -Id $processId -ErrorAction Stop).Path } catch {}',
+    'if ($p -or $exe) { $cmd = if ($p) { $p.CommandLine } else { "" }; Write-Output ("{0}|{1}|{2}" -f $processId, $exe, $cmd) }',
   ].join(' ');
   try {
     const output = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
       encoding: 'utf8', timeout: 15000, windowsHide: true,
     }).trim();
     if (!output) return null;
-    const separator = output.indexOf('|');
-    if (separator < 1) return null;
-    const pid = Number(output.slice(0, separator));
-    const commandLine = output.slice(separator + 1);
+    const first = output.indexOf('|');
+    const second = output.indexOf('|', first + 1);
+    if (first < 1 || second < 0) return null;
+    const pid = Number(output.slice(0, first));
+    const executablePath = output.slice(first + 1, second);
+    const commandLine = output.slice(second + 1);
     if (!Number.isInteger(pid) || pid <= 0) return null;
-    return isManagedComfyCommandLine(commandLine, managedPythonPaths) ? pid : null;
+    // A venv's Scripts\python.exe can either be the copied interpreter itself (process Path is
+    // the managed python) or a launcher stub that spawns the base interpreter (the base
+    // process's CommandLine keeps the managed python path). Accept either proof of ownership.
+    const matchesCommand = isManagedComfyCommandLine(commandLine, managedPythonPaths);
+    const matchesExecutable = isManagedComfyCommandLine(executablePath, managedPythonPaths);
+    return matchesCommand || matchesExecutable ? pid : null;
   } catch {
     return null;
   }
@@ -208,10 +218,14 @@ export function createLocalComfyManager({ engineRoot, dataRoot }) {
     const backend = selectedBackend();
     const installation = installations[backend];
     if (backend === 'directml' && installation?.available) {
-      const version = await readComfyUiVersion(layout(backend, installation.root).comfyRoot);
+      const comfyRoot = layout(backend, installation.root).comfyRoot;
+      const version = await readComfyUiVersion(comfyRoot);
       if (version && version !== PINNED_COMFY_VERSION) {
         report.comfyVersionMismatch = { found: version, pinned: PINNED_COMFY_VERSION };
         report.message += ` The managed DirectML ComfyUI source is version ${version}, but Content Engine is pinned to ComfyUI ${PINNED_COMFY_VERSION} (its DirectML compatibility patches and torch-directml 0.2.5 target only that build). Click Verify DirectML installation (or Install DirectML + model) to restore the pinned runtime automatically; downloaded models are kept.`;
+      } else if (await ltxCoordinatePatchNeeded(comfyRoot)) {
+        report.directmlPatchPending = true;
+        report.message += ' The managed DirectML LTX coordinate compatibility patch is not applied yet; Content Engine repairs the file and relaunches its own managed runtime the next time ComfyUI is started for LTX.';
       }
     }
     return report;
@@ -360,16 +374,29 @@ export function createLocalComfyManager({ engineRoot, dataRoot }) {
         throw new Error(`ComfyUI at ${current.comfyRoot} is version ${installedVersion}, but Content Engine's managed DirectML runtime is pinned to ComfyUI ${PINNED_COMFY_VERSION}: the DirectML compatibility patches and torch-directml 0.2.5 target only that build. Open AI provider setup and click "Verify DirectML installation" (or "Install DirectML + model") — the installer automatically replaces this ComfyUI source with the pinned ${PINNED_COMFY_VERSION} runtime and rebuilds its isolated Python environment, keeping your downloaded models.`);
       }
     }
+    const endpoint = String(process.env.CONTENT_ENGINE_COMFY_BASE_URL || ENDPOINT).replace(/\/+$/, '');
+    const managedEndpoint = endpoint === ENDPOINT;
+    const unconfirmedPatchError = () => new Error(`The managed DirectML runtime at ${current?.comfyRoot} is missing the LTX 5D-coordinate compatibility patch, and the ComfyUI answering at ${endpoint} could not be identified as Content Engine's own managed process, so it was not stopped. Close that ComfyUI completely (end the python.exe listening on port 8188 in Task Manager), then start again from Content Engine so the patched runtime is launched; otherwise sampling will fail with "the dimesion of at::Tensor must be 4 or lower, but got 5".`);
     // An already-running managed ComfyUI keeps whatever modules it imported at startup. If this
     // installation's DirectML compatibility patches are still missing on disk (an older app
     // version provisioned it, or it was adopted before a patch existed), the running process
     // cannot pick them up until relaunched. Detect that before deciding to reuse the endpoint.
-    const patchesNeedRestart = Boolean(current) && !wan && backend === 'directml' && (
+    const patchesNeedRestart = Boolean(current) && managedEndpoint && !wan && backend === 'directml' && (
       await ltxCoordinatePatchNeeded(current.comfyRoot)
       || (videoProfile === 'ltx13b' && await directml13bPatchNeeded(current.comfyRoot))
     );
     if (running && runningBackend === backend && runningVideoProfile === videoProfile) {
-      let proceed = patchesNeedRestart && managed && child;
+      let proceed = false;
+      if (patchesNeedRestart) {
+        if (managed && child) {
+          proceed = true;
+        } else {
+          const reclaimed = await stopOrphanedManagedComfy();
+          if (!reclaimed) throw unconfirmedPatchError();
+          if (running) await stop();
+          proceed = true;
+        }
+      }
       if (verifyLtx) {
         // A ComfyUI started earlier without this requirement (an older build, or a runtime that
         // booted before the extension existed) or an adopted endpoint may be missing our
@@ -403,6 +430,7 @@ export function createLocalComfyManager({ engineRoot, dataRoot }) {
       if (missingReport || patchesNeedRestart) {
         reclaimed = await stopOrphanedManagedComfy();
         if (!reclaimed && missingReport && ltxCompatibilityRequired) throw new Error(`${missingReport.message} Startup log: ${missingReport.logTail.slice(-2000)}`);
+        if (!reclaimed && patchesNeedRestart) throw unconfirmedPatchError();
       }
       if (!reclaimed) {
         running = true;
