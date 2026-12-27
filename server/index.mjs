@@ -20,9 +20,19 @@ app.use(express.json({ limit: '2mb' }));
 
 app.get('/api/health', (_req, res) => {
   const check = spawnSync(python, ['-c', 'import numpy, PIL; from pathlib import Path; from content_engine.ffmpeg import FFmpeg; FFmpeg(Path.cwd()); print("ready")'], {
-    cwd: engineRoot, encoding: 'utf8', timeout: 15000, windowsHide: true,
+    cwd: engineRoot, encoding: 'utf8', timeout: 30000, windowsHide: true,
   });
-  res.status(check.status === 0 ? 200 : 503).json({ ready: check.status === 0, engine: 'five-agent standalone content engine' });
+  const ready = check.status === 0;
+  res.status(ready ? 200 : 503).json({
+    ready,
+    engine: 'five-agent standalone content engine',
+    // On failure, report exactly why the bundled runtime check failed instead of only "not ready".
+    ...(ready ? {} : {
+      python, cwd: engineRoot, exitStatus: check.status, signal: check.signal || null,
+      spawnError: check.error?.message || null,
+      stdout: String(check.stdout || '').slice(-300), stderr: String(check.stderr || '').slice(-800),
+    }),
+  });
 });
 
 await registerStudio(app, { dataRoot });

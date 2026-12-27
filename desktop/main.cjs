@@ -86,16 +86,24 @@ async function startApi() {
     if (!stopping && code) showFatalError(`The Content Engine server stopped unexpectedly (code ${code}).`);
   });
 
-  const deadline = Date.now() + 60000;
+  const deadline = Date.now() + 120000;
+  let lastHealthCheck = 'no response yet';
   while (Date.now() < deadline) {
-    if (apiProcess.exitCode !== null) break;
+    if (apiProcess.exitCode !== null) {
+      lastHealthCheck = `API process exited with code ${apiProcess.exitCode} before answering /api/health.`;
+      break;
+    }
     try {
       const response = await fetch(`http://127.0.0.1:${apiPort}/api/health`);
       if (response.ok) return;
-    } catch { /* The standalone server is still starting. */ }
+      const body = await response.text().catch(() => '');
+      lastHealthCheck = `HTTP ${response.status} ${body.slice(0, 1500)}`;
+    } catch (error) {
+      lastHealthCheck = error?.message || String(error); /* The standalone server is still starting. */
+    }
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
-  throw new Error(`The Content Engine server could not start.${apiLog ? `\n\n${apiLog}` : ''}`);
+  throw new Error(`The Content Engine server could not start.${apiLog ? `\n\n${apiLog}` : ''}\n\nLast health check (http://127.0.0.1:${apiPort}/api/health): ${lastHealthCheck}\n\nIf the bundled Python check keeps failing: make sure the C: drive has free space for the portable extractor, check that antivirus did not quarantine the extracted runtime, and try the installer build (ContentEngine-Setup) — it runs from a stable install folder instead of extracting to a new temporary folder on every launch.`);
 }
 
 function stopApi() {
