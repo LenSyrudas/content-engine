@@ -1,0 +1,264 @@
+import { spawn, spawnSync } from 'node:child_process';
+import { createWriteStream, existsSync } from 'node:fs';
+import { cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { Readable, Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { fileURLToPath } from 'node:url';
+
+const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(MODULE_DIR, '..', '..');
+const GET_PIP_URL = 'https://bootstrap.pypa.io/get-pip.py';
+const COMFY_VERSION_PATTERN = /__version__\s*=\s*["']([^"']+)["']/;
+
+function defaultRun(command, args, options = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, {
+      cwd: options.cwd,
+      env: { ...process.env, PYTHONUTF8: '1', PYTHONUNBUFFERED: '1', ...(options.env || {}) },
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+    let stdout = '';
+    let stderr = '';
+    const onAbort = () => {
+      if (child.exitCode !== null) return;
+      if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+      else child.kill('SIGTERM');
+    };
+    options.signal?.addEventListener('abort', onAbort, { once: true });
+    child.stdout.on('data', (chunk) => { stdout = `${stdout}${chunk}`.slice(-20000); options.onOutput?.(String(chunk)); });
+    child.stderr.on('data', (chunk) => { stderr = `${stderr}${chunk}`.slice(-20000); options.onOutput?.(String(chunk)); });
+    child.on('error', reject);
+    child.on('close', (code) => {
+      options.signal?.removeEventListener('abort', onAbort);
+      resolve({ code, stdout, stderr });
+    });
+  });
+}
+
+async function downloadFile(url, target, { fetchImpl, signal, onProgress }) {
+  await mkdir(path.dirname(target), { recursive: true });
+  const response = await fetchImpl(url, { headers: { 'User-Agent': 'ContentEngine-v4-Runtime/1.0' }, signal, redirect: 'follow' });
+  if (!response.ok || !response.body) throw new Error(`Download failed (HTTP ${response.status}): ${url}`);
+  const total = Number(response.headers.get('content-length')) || 0;
+  let received = 0;
+  const counter = new Transform({
+    transform(chunk, _encoding, callback) {
+      received += chunk.length;
+      onProgress?.(received, total);
+      callback(null, chunk);
+    },
+  });
+  const part = `${target}.part`;
+  await pipeline(Readable.fromWeb(response.body), counter, createWriteStream(part));
+  await rm(target, { force: true });
+  await rename(part, target);
+  return target;
+}
+
+export async function readComfyUiVersion(engineDir) {
+  try {
+    const text = await readFile(path.join(engineDir, 'comfyui_version.py'), 'utf8');
+    return COMFY_VERSION_PATTERN.exec(text)?.[1] || null;
+  } catch {
+    return null;
+  }
+}
+
+function resolvePythonPath(python) {
+  const direct = path.resolve(python);
+  if (existsSync(direct)) return direct;
+  const result = process.platform === 'win32'
+    ? spawnSync('where', [python], { encoding: 'utf8', windowsHide: true })
+    : spawnSync('which', [python], { encoding: 'utf8', windowsHide: true });
+  if (result.status === 0) {
+    const first = result.stdout.split(/\r?\n/).map((line) => line.trim()).find(Boolean);
+    if (first && existsSync(first)) return first;
+  }
+  return direct;
+}
+
+async function readMarker(markerPath) {
+  try {
+    return JSON.parse(await readFile(markerPath, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Manages the bundled v4 Python 3.12 + ROCm PyTorch + headless engine runtime.
+ * Everything lives under `<dataRoot>/v4/engine`; the user never installs or configures it.
+ */
+export function createEngineRuntime({
+  dataRoot, manifest, python, requirementsPath, fetchImpl = (...args) => fetch(...args), runImpl = defaultRun,
+}) {
+  if (!dataRoot) throw new Error('createEngineRuntime requires dataRoot.');
+  if (!manifest?.runtime) throw new Error('createEngineRuntime requires a v4 manifest with runtime info.');
+  if (!python) throw new Error('createEngineRuntime requires the bundled base python path.');
+  const runtimeSpec = manifest.runtime;
+  const v4Root = path.join(dataRoot, 'v4');
+  const engineRoot = path.join(v4Root, 'engine');
+  const envDir = path.join(v4Root, runtimeSpec.envDir);
+  const engineDir = path.join(engineRoot, 'comfyui');
+  const cacheDir = path.join(engineRoot, 'downloads');
+  const markerPath = path.join(engineRoot, 'runtime-install.json');
+  const envPython = path.join(envDir, 'python.exe');
+  const requirementsFile = requirementsPath || path.join(REPO_ROOT, runtimeSpec.pipRequirementsFile);
+  const engineArchive = path.join(cacheDir, `comfyui-${runtimeSpec.engine.version}.zip`);
+
+  function report(onProgress, stage, percent, message) {
+    onProgress?.({ stage, percent: Math.max(0, Math.min(100, Math.round(percent))), message });
+  }
+
+  async function state() {
+    const envReady = existsSync(envPython);
+    const engineReady = existsSync(path.join(engineDir, 'main.py'));
+    const engineVersion = engineReady ? await readComfyUiVersion(engineDir) : null;
+    const marker = await readMarker(markerPath);
+    const reuse = Boolean(marker && marker.runtimeId === runtimeSpec.id);
+    return {
+      runtimeId: runtimeSpec.id,
+      envDir,
+      engineDir,
+      envPython,
+      markerPath,
+      envReady,
+      engineReady,
+      engineVersion,
+      expectedEngineVersion: runtimeSpec.engine.version,
+      wheelsInstalled: Boolean(reuse && marker.wheelsInstalled),
+      requirementsInstalled: Boolean(reuse && marker.requirementsInstalled),
+      installed: envReady && engineReady && engineVersion === runtimeSpec.engine.version && Boolean(reuse && marker.wheelsInstalled && marker.requirementsInstalled),
+      verified: Boolean(reuse && marker.verified),
+      verification: reuse ? marker.verification || null : null,
+    };
+  }
+
+  async function run(command, args, options = {}) {
+    const result = await runImpl(command, args, options);
+    if (result?.code !== 0) {
+      const tail = `${result?.stderr || ''}\n${result?.stdout || ''}`.trim().slice(-1800);
+      throw new Error(`${options.label || path.basename(command)} failed (exit ${result?.code ?? 'unknown'}).${tail ? `\n${tail}` : ''}`);
+    }
+    return result;
+  }
+
+  async function verify() {
+    const current = await state();
+    if (!current.envReady || !current.engineReady) throw new Error('The v4 engine runtime is not installed yet.');
+    const result = await runImpl(envPython, runtimeSpec.verificationCommand, { cwd: engineDir });
+    const verified = result?.code === 0;
+    const verification = {
+      verified,
+      output: String(result?.stdout || '').trim().slice(-1200),
+      error: verified ? null : String(result?.stderr || result?.stdout || '').trim().slice(-1800),
+      checkedAt: new Date().toISOString(),
+    };
+    const marker = (await readMarker(markerPath)) || {};
+    await mkdir(engineRoot, { recursive: true });
+    await writeFile(markerPath, JSON.stringify({ ...marker, runtimeId: runtimeSpec.id, verified, verification }, null, 2));
+    return verification;
+  }
+
+  async function ensureReady() {
+    const current = await state();
+    if (!current.installed) throw new Error('The v4 ROCm engine runtime is not installed. Install it from the Models page (bundled engine setup) first.');
+    const verification = await verify();
+    if (!verification.verified) {
+      throw new Error(`ROCm PyTorch could not use the GPU on this machine. Required: Windows 11, AMD Radeon RX 9070 XT (RDNA4), AMD driver 26.2.2+ and Python 3.12 ROCm wheels. ${verification.error || ''}`.trim());
+    }
+    return verification;
+  }
+
+  async function install({ onProgress, signal, force = false } = {}) {
+    const basePython = resolvePythonPath(python);
+    if (!existsSync(basePython)) throw new Error(`Bundled Python runtime not found at ${basePython}.`);
+    await mkdir(engineRoot, { recursive: true });
+    await mkdir(cacheDir, { recursive: true });
+    let marker = (await readMarker(markerPath)) || {};
+    if (marker.runtimeId !== runtimeSpec.id) marker = { runtimeId: runtimeSpec.id };
+
+    // 1. Isolated Python 3.12 runtime copied from the bundled interpreter.
+    if (!existsSync(envPython)) {
+      report(onProgress, 'python', 2, 'Preparing the isolated Python 3.12 runtime…');
+      await rm(envDir, { recursive: true, force: true });
+      await cp(path.dirname(basePython), envDir, { recursive: true, force: true });
+    }
+    if (!existsSync(envPython)) throw new Error(`Could not create the isolated Python runtime at ${envDir}.`);
+
+    // 2. pip bootstrap (the bundled runtime ships without pip).
+    const pipCheck = await runImpl(envPython, ['-m', 'pip', '--version']);
+    if (pipCheck?.code !== 0) {
+      report(onProgress, 'python', 5, 'Bootstrapping pip in the isolated runtime…');
+      const getPip = path.join(cacheDir, 'get-pip.py');
+      if (!existsSync(getPip)) await downloadFile(GET_PIP_URL, getPip, { fetchImpl, signal });
+      await run(envPython, [getPip, '--no-cache-dir'], { label: 'pip bootstrap', signal });
+    }
+
+    // 3. AMD ROCm 7.2.1 PyTorch wheels (the official Windows pip packages).
+    if (force || !marker.wheelsInstalled) {
+      report(onProgress, 'rocm', 10, 'Installing ROCm 7.2.1 PyTorch wheels (several GB, one time)…');
+      const urls = runtimeSpec.wheels.map((wheel) => wheel.url);
+      await run(envPython, ['-m', 'pip', 'install', '--disable-pip-version-check', '--no-cache-dir', ...urls], { label: 'ROCm PyTorch install', signal });
+      marker.wheelsInstalled = true;
+      await writeFile(markerPath, JSON.stringify(marker, null, 2));
+    }
+
+    // 4. Pinned engine Python dependencies (from ComfyUI 0.48.2, torch excluded).
+    if (force || !marker.requirementsInstalled) {
+      report(onProgress, 'requirements', 62, 'Installing pinned engine dependencies…');
+      if (!existsSync(requirementsFile)) throw new Error(`Engine requirements file not found: ${requirementsFile}`);
+      await run(envPython, ['-m', 'pip', 'install', '--disable-pip-version-check', '--no-cache-dir', '-r', requirementsFile], { label: 'Engine requirements install', signal });
+      marker.requirementsInstalled = true;
+      await writeFile(markerPath, JSON.stringify(marker, null, 2));
+    }
+
+    // 5. Pinned headless engine source.
+    const currentVersion = await readComfyUiVersion(engineDir);
+    if (force || currentVersion !== runtimeSpec.engine.version) {
+      report(onProgress, 'engine', 86, `Preparing the bundled engine (${runtimeSpec.engine.version})…`);
+      if (!existsSync(engineArchive)) {
+        await downloadFile(runtimeSpec.engine.url, engineArchive, {
+          fetchImpl, signal,
+          onProgress: (received, total) => report(onProgress, 'engine', 86 + (total ? (received / total) * 6 : 0), 'Downloading the bundled engine source…'),
+        });
+      }
+      const extractDir = path.join(engineRoot, 'engine-extract');
+      await rm(extractDir, { recursive: true, force: true });
+      await mkdir(extractDir, { recursive: true });
+      await run(envPython, ['-m', 'zipfile', '-e', engineArchive, extractDir], { label: 'Engine archive extraction', signal });
+      const entries = await readdir(extractDir, { withFileTypes: true });
+      let sourceDir = null;
+      if (existsSync(path.join(extractDir, 'main.py'))) sourceDir = extractDir;
+      else {
+        for (const entry of entries) {
+          if (!entry.isDirectory()) continue;
+          const candidate = path.join(extractDir, entry.name);
+          if (existsSync(path.join(candidate, 'main.py'))) { sourceDir = candidate; break; }
+        }
+      }
+      if (!sourceDir) throw new Error('The downloaded engine archive did not contain main.py.');
+      await rm(engineDir, { recursive: true, force: true });
+      await rename(sourceDir, engineDir);
+      await rm(extractDir, { recursive: true, force: true });
+      const installedVersion = await readComfyUiVersion(engineDir);
+      if (installedVersion !== runtimeSpec.engine.version) throw new Error(`Engine version mismatch: expected ${runtimeSpec.engine.version}, found ${installedVersion || 'unknown'}.`);
+    }
+
+    // 6. ROCm GPU verification.
+    report(onProgress, 'verify', 96, 'Verifying the ROCm GPU runtime…');
+    const verification = await verify();
+    marker = { ...((await readMarker(markerPath)) || {}), runtimeId: runtimeSpec.id, engineVersion: runtimeSpec.engine.version, wheelsInstalled: true, requirementsInstalled: true, installedAt: new Date().toISOString(), verified: verification.verified, verification };
+    await writeFile(markerPath, JSON.stringify(marker, null, 2));
+    report(onProgress, 'done', 100, verification.verified ? 'ROCm engine runtime is installed and verified.' : 'Engine runtime installed, but ROCm GPU verification failed.');
+    return state();
+  }
+
+  function launchInfo() {
+    return { python: envPython, engineDir, envDir };
+  }
+
+  return { state, verify, ensureReady, install, launchInfo, paths: { v4Root, engineRoot, envDir, engineDir, cacheDir, markerPath, requirementsFile } };
+}

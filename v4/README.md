@@ -91,14 +91,27 @@ rerolling the take; Dub-It re-voices without touching picture.
 
 | Phase | Scope | Status |
 |---|---|---|
-| 0 | Decision record, `v4/models.json` manifest, model store + tests | **Done (scaffold)** |
-| 1 | Runtime installer (ROCm env + hidden engine + requirements lock), engine supervisor, one real shot: Z-Image keyframe → LTX-2.5 I2V with native audio on the RX 9070 XT | Next |
+| 0 | Decision record, `v4/models.json` manifest, model store + tests | **Done** |
+| 1 | Runtime installer (ROCm env + hidden engine + requirements lock), engine supervisor, native API workflow templates (Z-Image-Turbo, LTX-2.5 T2V with audio), v4 API routes, proof CLI; one real shot on the RX 9070 XT | **Implemented; on-hardware proof pending** |
 | 2 | Film pipeline: shot list schema, keyframe continuity, DFR refine pack, Retake, ACE-Step, Kokoro/Qwen3-TTS, editorial assembly and mastering | Planned |
 | 3 | UI rewire: single Models page (install/size/licence/status), remove ComfyUI/provider/folder/endpoint/workflow UI and v3 ComfyUI server modules | Planned |
 | 4 | Packaging (installer bundles engine/runtime, downloads models on consent), low-VRAM fallback, optional CUDA build | Planned |
 
+## Phase 1 status (implemented)
+
+- `v4/server/engine-runtime.mjs` — installs the isolated Python 3.12 runtime (copied from the bundled interpreter), pip, AMD ROCm 7.2.1 wheels, pinned engine requirements, and the ComfyUI 0.48.2 headless source; verifies `torch.cuda.is_available()` on the ROCm GPU.
+- `v4/server/engine-supervisor.mjs` — boots the hidden engine on an app-owned ephemeral loopback port with `--disable-all-custom-nodes`, app-owned model paths, input/output/temp folders; submits prompts and rejects prompts on HTTP errors with execution-error tracebacks.
+- `v4/server/api.mjs` — `/api/v4/state`, model licence/install/verify/remove, runtime install, engine start/stop, `/api/v4/generate/keyframe`, `/api/v4/generate/shot`, `/api/v4/proof`; registered on the existing server when `v4/models.json` is present.
+- `v4/engine/workflows/` — native API templates derived from the official ComfyUI 0.48.2 vertical templates: `z-image-turbo.json` (8-step keyframe graph) and `ltx-2.5-t2v.json` (two-stage LTX-2.5 graph: half-res stage 1 → spatial upscaler → 3-step stage 2 → tiled video decode + audio VAE decode → CreateVideo → SaveVideo).
+- `v4/scripts/proof.mjs` — on-machine proof for the RX 9070 XT:
+  ```
+  set HF_TOKEN=hf_...   # after accepting the LTX-2.5 licence on HuggingFace
+  node v4/scripts/proof.mjs --install-runtime --install-models --accept-license
+  ```
+- Tests: `npm run test:v4` (model store, runtime installer logic, supervisor with a fake engine, workflow templates/rendering, API routes).
+
 ## Tests
 
 ```
-node --test v4/tests/model-store.test.mjs
+npm run test:v4
 ```

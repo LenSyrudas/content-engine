@@ -1,0 +1,106 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { test } from 'node:test';
+import express from 'express';
+import { registerV4Routes } from '../server/api.mjs';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+test('v4 API exposes model store, licence/install jobs, runtime install and generation jobs', async (t) => {
+  const temporary = await mkdtemp(path.join(root, 'diagnostics', 'v4-api-'));
+  t.after(() => rm(temporary, { recursive: true, force: true }));
+  const packs = new Map([
+    ['z-image-turbo', { id: 'z-image-turbo', label: 'Z', installed: false, licenseAccepted: false, totalBytes: 10, installedBytes: 0 }],
+    ['ltx-2.5', { id: 'ltx-2.5', label: 'LTX', installed: false, licenseAccepted: false, totalBytes: 20, installedBytes: 0 }],
+  ]);
+  const store = {
+    listPacks: async () => [...packs.values()].map((pack) => ({ ...pack })),
+    packState: async (id) => { if (!packs.has(id)) throw new Error('Unknown v4 model pack: ' + id); return { ...packs.get(id) }; },
+    packInstalled: async (id) => Boolean(packs.get(id)?.installed),
+    acceptLicense: async (id) => { if (!packs.has(id)) throw new Error('Unknown v4 model pack: ' + id); packs.get(id).licenseAccepted = true; return { licenseId: 'MIT' }; },
+    installPack: async (id, options) => { options.onProgress?.({ stage: 'downloading', percent: 50, file: id + '.bin' }); packs.get(id).installed = true; return { ...packs.get(id) }; },
+    verifyPack: async (id) => ({ packId: id, ok: true, files: [] }),
+    removePack: async (id) => { packs.get(id).installed = false; return { ...packs.get(id) }; },
+  };
+  const runtime = {
+    state: async () => ({ installed: true, verified: true }),
+    install: async ({ onProgress }) => { onProgress?.({ stage: 'rocm', percent: 50, message: 'Installing ROCm wheels' }); return { installed: true, verified: true }; },
+  };
+  let engineRunning = false;
+  const supervisor = {
+    state: () => ({ running: engineRunning }),
+    start: async () => { engineRunning = true; return { running: true }; },
+    stop: async () => { engineRunning = false; return { running: false }; },
+    runPrompt: async (graph) => {
+      if (graph['10']?.class_type === 'SaveImage') return { promptId: 'img-1', record: { outputs: { '10': { images: [{ filename: 'keyframe_00001_.png' }] } } } };
+      return { promptId: 'vid-1', record: { outputs: { '29': { images: [{ filename: 'shot_00001_.mp4' }] } } } };
+    },
+  };
+  const app = express();
+  app.use(express.json());
+  await registerV4Routes(app, { dataRoot: temporary, engineRoot: root, python: 'python', manifest: { schema: 1, runtime: { id: 'test' }, packs: {} }, store, runtime, supervisor });
+  const server = await new Promise((resolve) => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const getJson = async (url, init) => { const r = await fetch(base + url, init); return { status: r.status, body: await r.json() }; };
+  const postJson = (url, body = {}) => getJson(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const waitJob = async (id) => {
+    for (let i = 0; i < 100; i += 1) {
+      const { body } = await getJson(`/api/v4/jobs/${id}`);
+      if (body.job.status !== 'working') return body.job;
+      await sleep(10);
+    }
+    throw new Error('job did not finish');
+  };
+
+  const initial = await getJson('/api/v4/state');
+  assert.equal(initial.status, 200);
+  assert.equal(initial.body.models.length, 2);
+  assert.equal(initial.body.runtime.verified, true);
+  assert.equal(initial.body.engine.running, false);
+
+  assert.equal((await postJson('/api/v4/models/nope/license')).status, 400);
+  assert.equal((await postJson('/api/v4/models/ltx-2.5/license')).status, 200);
+  assert.equal(packs.get('ltx-2.5').licenseAccepted, true);
+
+  // Generation requires the model pack to be installed first.
+  assert.equal((await postJson('/api/v4/generate/shot', { prompt: 'x' })).status, 400);
+
+  const install = await postJson('/api/v4/models/z-image-turbo/install', { token: 'hf_secret' });
+  assert.equal(install.status, 202);
+  const installJob = await waitJob(install.body.job.id);
+  assert.equal(installJob.status, 'done');
+  assert.equal(installJob.result.pack.installed, true);
+  assert.equal(installJob.percent, 100);
+
+  const runtimeInstall = await postJson('/api/v4/runtime/install');
+  assert.equal(runtimeInstall.status, 202);
+  const runtimeJob = await waitJob(runtimeInstall.body.job.id);
+  assert.equal(runtimeJob.status, 'done');
+  assert.equal(runtimeJob.result.runtime.verified, true);
+
+  const keyframe = await postJson('/api/v4/generate/keyframe', { prompt: 'A rainy lighthouse', width: 1024, height: 576, seed: 5 });
+  assert.equal(keyframe.status, 202);
+  const keyframeJob = await waitJob(keyframe.body.job.id);
+  assert.equal(keyframeJob.status, 'done');
+  assert.equal(keyframeJob.result.promptId, 'img-1');
+  assert.equal(engineRunning, true);
+
+  assert.equal((await postJson('/api/v4/proof')).status, 400, 'proof requires the ltx-2.5 pack');
+  const ltxInstall = await postJson('/api/v4/models/ltx-2.5/install');
+  await waitJob(ltxInstall.body.job.id);
+  const proof = await postJson('/api/v4/proof', {});
+  assert.equal(proof.status, 202);
+  const proofJob = await waitJob(proof.body.job.id);
+  assert.equal(proofJob.status, 'done');
+  assert.equal(proofJob.result.keyframe.promptId, 'img-1');
+  assert.equal(proofJob.result.shot.promptId, 'vid-1');
+  assert.equal(proofJob.result.shot.frames, 121);
+  assert.equal(proofJob.result.shot.width, 1280);
+
+  const stopped = await postJson('/api/v4/engine/stop');
+  assert.equal(stopped.body.engine.running, false);
+});

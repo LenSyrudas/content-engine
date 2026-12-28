@@ -37,6 +37,16 @@ app.get('/api/health', (_req, res) => {
 
 await registerStudio(app, { dataRoot });
 const contentEngine = await registerContentEngine(app, { dataRoot, engineRoot, python });
+// v4 local-model engine routes are registered when the v4 manifest is present (source tree or
+// future packages that bundle v4); older packaged apps without v4 keep running unchanged.
+const v4ManifestPath = path.join(engineRoot, 'v4', 'models.json');
+if (existsSync(v4ManifestPath)) {
+  const { registerV4Routes } = await import('../v4/server/api.mjs');
+  await registerV4Routes(app, {
+    dataRoot, engineRoot, python, manifestPath: v4ManifestPath,
+    requirementsPath: path.join(engineRoot, 'v4', 'engine', 'requirements.txt'),
+  });
+}
 if (existsSync(path.join(appRoot, 'dist'))) app.use(express.static(path.join(appRoot, 'dist')));
 app.use((error, _req, res, _next) => {
   // Oversized payloads are 413, declared errors keep their status, anything else is a 500.

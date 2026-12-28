@@ -1,0 +1,80 @@
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
+const WORKFLOW_DIR = path.resolve(MODULE_DIR, '..', 'engine', 'workflows');
+
+export async function loadWorkflowTemplate(name) {
+  const file = path.join(WORKFLOW_DIR, name.endsWith('.json') ? name : `${name}.json`);
+  return JSON.parse(await readFile(file, 'utf8'));
+}
+
+export function substituteWorkflow(value, replacements) {
+  if (Array.isArray(value)) return value.map((item) => substituteWorkflow(item, replacements));
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, substituteWorkflow(item, replacements)]));
+  }
+  if (typeof value === 'string') {
+    for (const [key, replacement] of Object.entries(replacements)) {
+      const token = `{{${key}}}`;
+      if (value === token) return replacement;
+      value = value.replaceAll(token, String(replacement));
+    }
+  }
+  return value;
+}
+
+// LTX-2.5 native frames live on the 8n+1 grid at 24 fps.
+export function ltxFramesForSeconds(seconds, fps = 24) {
+  const raw = Math.max(1, Math.round(Number(seconds) * fps));
+  return Math.max(9, Math.round((raw - 1) / 8) * 8 + 1);
+}
+
+export async function renderZImageTurbo({ prompt, width = 1024, height = 1024, seed = 42, filenamePrefix = 'v4/keyframe' }) {
+  if (!String(prompt || '').trim()) throw new Error('A prompt is required for Z-Image-Turbo.');
+  for (const [name, value] of [['width', width], ['height', height]]) {
+    if (!Number.isInteger(value) || value < 64 || value > 2048 || value % 16 !== 0) throw new Error(`Z-Image-Turbo ${name} must be a multiple of 16 between 64 and 2048.`);
+  }
+  const template = await loadWorkflowTemplate('z-image-turbo');
+  return {
+    graph: substituteWorkflow(template, { prompt: String(prompt), width, height, seed: Math.trunc(seed), filename_prefix: filenamePrefix }),
+    outputNodeId: '10',
+  };
+}
+
+export async function renderLtx25T2v({
+  prompt, negativePrompt = 'blurry, low quality, distorted, static image, text, watermark', width = 1280, height = 704,
+  seconds = 5, seed = 42, filenamePrefix = 'v4/shot', videoCfg = 1, audioCfg = 1, fps = 24,
+}) {
+  if (!String(prompt || '').trim()) throw new Error('A prompt is required for LTX-2.5.');
+  if (!Number.isFinite(seconds) || seconds < 1 || seconds > 15) throw new Error('LTX-2.5 clip duration must be between 1 and 15 seconds.');
+  // Stage 1 samples at half the output resolution; the spatial upscaler doubles it for stage 2.
+  const latentWidth = Math.max(64, Math.round(width / 64) * 32);
+  const latentHeight = Math.max(64, Math.round(height / 64) * 32);
+  const frames = ltxFramesForSeconds(seconds, fps);
+  const template = await loadWorkflowTemplate('ltx-2.5-t2v');
+  return {
+    graph: substituteWorkflow(template, {
+      prompt: String(prompt), negative_prompt: String(negativePrompt),
+      latent_width: latentWidth, latent_height: latentHeight, frames, fps,
+      seed: Math.trunc(seed), video_cfg: videoCfg, audio_cfg: audioCfg, filename_prefix: filenamePrefix,
+    }),
+    outputWidth: latentWidth * 2,
+    outputHeight: latentHeight * 2,
+    frames,
+    outputNodeId: '29',
+  };
+}
+
+export function workflowLinks(graph) {
+  const links = [];
+  for (const [id, node] of Object.entries(graph || {})) {
+    for (const [name, value] of Object.entries(node?.inputs || {})) {
+      if (Array.isArray(value) && value.length === 2 && typeof value[0] === 'string' && Number.isInteger(value[1])) {
+        links.push({ from: value[0], slot: value[1], to: id, input: name });
+      }
+    }
+  }
+  return links;
+}

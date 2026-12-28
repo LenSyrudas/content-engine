@@ -1,0 +1,78 @@
+import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { test } from 'node:test';
+import { createEngineRuntime } from '../server/engine-runtime.mjs';
+import { loadV4Manifest } from '../server/model-store.mjs';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+
+test('ROCm engine runtime installs the isolated env, wheels, requirements and pinned engine, then verifies', async (t) => {
+  const temporary = await mkdtemp(path.join(root, 'diagnostics', 'v4-runtime-'));
+  t.after(() => rm(temporary, { recursive: true, force: true }));
+  const basePythonDir = path.join(temporary, 'base-python');
+  await mkdir(basePythonDir, { recursive: true });
+  await writeFile(path.join(basePythonDir, 'python.exe'), 'fake-python');
+  await writeFile(path.join(basePythonDir, 'python312._pth'), 'python312.zip\n.\nLib\\site-packages\nimport site\n');
+  const manifest = await loadV4Manifest();
+  const calls = [];
+  let verifyOk = true;
+  const runImpl = async (command, args, options = {}) => {
+    calls.push({ command, args, cwd: options.cwd });
+    if (args[0] === '-m' && args[1] === 'pip' && args[2] === '--version') return { code: 0, stdout: 'pip 25.0', stderr: '' };
+    if (args[0] === '-m' && args[1] === 'pip' && args[2] === 'install') return { code: 0, stdout: 'installed', stderr: '' };
+    if (args[0] === '-m' && args[1] === 'zipfile') {
+      const extractDir = args[args.length - 1];
+      const inner = path.join(extractDir, 'ComfyUI-0.48.2');
+      await mkdir(inner, { recursive: true });
+      await writeFile(path.join(inner, 'main.py'), '# fake engine\n');
+      await writeFile(path.join(inner, 'comfyui_version.py'), '__version__ = "0.48.2"\n');
+      return { code: 0, stdout: '', stderr: '' };
+    }
+    if (args[0] === '-c') {
+      return verifyOk
+        ? { code: 0, stdout: '2.9.1+rocm7.2.1 True AMD Radeon RX 9070 XT\n', stderr: '' }
+        : { code: 1, stdout: '', stderr: 'HIP error: no ROCm GPU available' };
+    }
+    throw new Error(`Unexpected command: ${args.join(' ')}`);
+  };
+  const fetchImpl = async (url) => {
+    if (url.includes('get-pip.py')) return new Response(Buffer.from('# get pip'), { status: 200, headers: { 'content-length': '8' } });
+    if (url.includes('codeload.github.com')) return new Response(Buffer.from('PK fake zip bytes'), { status: 200, headers: { 'content-length': '17' } });
+    return new Response('not found', { status: 404 });
+  };
+  const runtime = createEngineRuntime({ dataRoot: temporary, manifest, python: path.join(basePythonDir, 'python.exe'), fetchImpl, runImpl });
+  assert.equal((await runtime.state()).installed, false);
+  await assert.rejects(runtime.ensureReady(), /not installed/);
+
+  const stages = [];
+  const installed = await runtime.install({ onProgress: (event) => stages.push(event.stage) });
+  assert.equal(installed.installed, true);
+  assert.equal(installed.verified, true);
+  assert.equal(installed.engineVersion, '0.48.2');
+  assert.ok(stages.includes('python') && stages.includes('rocm') && stages.includes('requirements') && stages.includes('engine') && stages.includes('verify') && stages.includes('done'));
+  const wheelCall = calls.find((call) => call.args.includes('install') && call.args.some((arg) => arg.includes('repo.radeon.com')));
+  assert.ok(wheelCall, 'ROCm wheel install must run');
+  assert.ok(wheelCall.args.some((arg) => arg.includes('torch-2.9.1%2Brocm7.2.1-cp312-cp312-win_amd64.whl')));
+  assert.ok(calls.some((call) => call.args.includes('-r') && call.args.some((arg) => arg.endsWith('requirements.txt'))));
+  // Isolated env copied from the bundled interpreter (no system Python touched).
+  const envPython = path.join(temporary, 'v4', 'engine', 'rocm-7.2.1', 'python.exe');
+  assert.equal(await readFile(envPython, 'utf8'), 'fake-python');
+  assert.equal((await runtime.state()).installed, true);
+  const verification = await runtime.ensureReady();
+  assert.equal(verification.verified, true);
+
+  // Re-install must not redo completed heavy steps.
+  const callsBefore = calls.length;
+  await runtime.install();
+  const newCalls = calls.slice(callsBefore);
+  assert.equal(newCalls.some((call) => call.args.some((arg) => arg.includes('repo.radeon.com'))), false);
+  assert.equal(newCalls.some((call) => call.args.includes('-r')), false);
+  assert.equal(newCalls.some((call) => call.args.includes('zipfile')), false);
+
+  // Verification failure surfaces a clear ROCm/GPU requirement error.
+  verifyOk = false;
+  await assert.rejects(runtime.ensureReady(), /ROCm PyTorch could not use the GPU.*HIP error/s);
+  assert.equal((await runtime.state()).verified, false);
+});

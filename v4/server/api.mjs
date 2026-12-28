@@ -1,0 +1,203 @@
+import path from 'node:path';
+import { createEngineRuntime } from './engine-runtime.mjs';
+import { createEngineSupervisor } from './engine-supervisor.mjs';
+import { createModelStore, loadV4Manifest } from './model-store.mjs';
+import { renderLtx25T2v, renderZImageTurbo } from './workflows.mjs';
+
+/**
+ * Registers the v4 API routes on the app's existing Express instance.
+ * Dependency injection lets tests supply fake store/runtime/supervisor objects.
+ */
+export async function registerV4Routes(app, options) {
+  const { dataRoot, engineRoot, python } = options;
+  const manifest = options.manifest || await loadV4Manifest(options.manifestPath);
+  const store = options.store || createModelStore({ dataRoot, manifest });
+  const runtime = options.runtime || createEngineRuntime({
+    dataRoot, manifest, python,
+    requirementsPath: options.requirementsPath || path.join(engineRoot, 'v4', 'engine', 'requirements.txt'),
+  });
+  const supervisor = options.supervisor || createEngineSupervisor({ dataRoot, runtime });
+
+  const jobs = new Map();
+  let jobCounter = 0;
+  let activeInstallJob = null;
+
+  function startJob(kind, label, run) {
+    const id = `${kind}-${++jobCounter}`;
+    const job = { id, kind, label, status: 'working', stage: 'starting', percent: 0, message: '', startedAt: new Date().toISOString(), finishedAt: null, error: null, result: null };
+    jobs.set(id, job);
+    Promise.resolve().then(run).then((result) => {
+      job.status = 'done'; job.stage = 'done'; job.percent = 100; job.finishedAt = new Date().toISOString(); job.result = result;
+    }).catch((error) => {
+      job.status = 'error'; job.error = error.message; job.message = error.message; job.finishedAt = new Date().toISOString();
+    });
+    return job;
+  }
+
+  function publicJob(job) {
+    return job ? { ...job } : null;
+  }
+
+  app.get('/api/v4/state', async (_req, res) => {
+    try {
+      const models = await store.listPacks();
+      res.json({
+        models,
+        runtime: await runtime.state(),
+        engine: supervisor.state(),
+        jobs: [...jobs.values()].slice(-12).map(publicJob).reverse(),
+      });
+    } catch (error) {
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  app.post('/api/v4/models/:id/license', async (req, res) => {
+    try {
+      const accepted = await store.acceptLicense(req.params.id);
+      res.json({ accepted, models: await store.listPacks() });
+    } catch (error) {
+      res.status(400).json({ error: error.message });
+    }
+  });
+
+  app.post('/api/v4/models/:id/install', async (req, res) => {
+    try {
+      if (activeInstallJob && activeInstallJob.status === 'working') return res.status(409).json({ error: 'A model download is already in progress. Wait for it to finish or cancel it.' });
+      await store.packState(req.params.id); // validates pack id
+      const token = typeof req.body?.token === 'string' && req.body.token.trim() ? req.body.token.trim() : undefined;
+      const job = startJob('model-install', `Install ${req.params.id}`, async () => {
+        const installed = await store.installPack(req.params.id, {
+          token,
+          onProgress: (event) => {
+            job.stage = event.stage || 'downloading';
+            job.percent = Math.round(event.percent || 0);
+            job.message = event.stage === 'downloading' ? `Downloading ${event.file || ''}`.trim() : (event.stage || '');
+            job.progress = event;
+          },
+        });
+        return { pack: installed };
+      });
+      activeInstallJob = job;
+      res.status(202).json({ job: publicJob(job) });
+    } catch (error) {
+      res.status(400).json({ error: error.message });
+    }
+  });
+
+  app.post('/api/v4/models/:id/verify', async (req, res) => {
+    try { res.json(await store.verifyPack(req.params.id)); }
+    catch (error) { res.status(400).json({ error: error.message }); }
+  });
+
+  app.delete('/api/v4/models/:id', async (req, res) => {
+    try { res.json({ pack: await store.removePack(req.params.id) }); }
+    catch (error) { res.status(400).json({ error: error.message }); }
+  });
+
+  app.post('/api/v4/runtime/install', async (req, res) => {
+    try {
+      if (activeInstallJob && activeInstallJob.status === 'working') return res.status(409).json({ error: 'An installation job is already running.' });
+      const job = startJob('runtime-install', 'Install ROCm engine runtime', async () => {
+        const result = await runtime.install({
+          force: Boolean(req.body?.force),
+          onProgress: (event) => { job.stage = event.stage; job.percent = event.percent; job.message = event.message || ''; },
+        });
+        return { runtime: result };
+      });
+      activeInstallJob = job;
+      res.status(202).json({ job: publicJob(job) });
+    } catch (error) {
+      res.status(400).json({ error: error.message });
+    }
+  });
+
+  app.get('/api/v4/jobs/:id', (req, res) => {
+    const job = jobs.get(req.params.id);
+    if (!job) return res.status(404).json({ error: 'Unknown job.' });
+    res.json({ job: publicJob(job) });
+  });
+
+  app.post('/api/v4/engine/start', async (_req, res) => {
+    try { res.json({ engine: await supervisor.start() }); }
+    catch (error) { res.status(500).json({ error: error.message, engine: supervisor.state() }); }
+  });
+
+  app.post('/api/v4/engine/stop', async (_req, res) => {
+    try { res.json({ engine: await supervisor.stop() }); }
+    catch (error) { res.status(500).json({ error: error.message, engine: supervisor.state() }); }
+  });
+
+  app.post('/api/v4/generate/keyframe', async (req, res) => {
+    try {
+      if (!(await store.packInstalled('z-image-turbo'))) return res.status(400).json({ error: 'Install the z-image-turbo model pack first.' });
+      const params = {
+        prompt: String(req.body?.prompt || ''), width: Number(req.body?.width || 1024), height: Number(req.body?.height || 1024),
+        seed: Number(req.body?.seed ?? 42), filenamePrefix: String(req.body?.filenamePrefix || 'v4/keyframe'),
+      };
+      const job = startJob('keyframe', 'Generate keyframe (Z-Image-Turbo)', async () => {
+        await supervisor.start();
+        const rendered = await renderZImageTurbo(params);
+        job.stage = 'generating'; job.message = 'Generating keyframe…';
+        const { promptId, record } = await supervisor.runPrompt(rendered.graph, { timeoutMs: 10 * 60 * 1000 });
+        return { promptId, outputs: record.outputs, width: params.width, height: params.height };
+      });
+      res.status(202).json({ job: publicJob(job) });
+    } catch (error) {
+      res.status(400).json({ error: error.message });
+    }
+  });
+
+  app.post('/api/v4/generate/shot', async (req, res) => {
+    try {
+      if (!(await store.packInstalled('ltx-2.5'))) return res.status(400).json({ error: 'Install the ltx-2.5 model pack first.' });
+      const params = {
+        prompt: String(req.body?.prompt || ''), negativePrompt: req.body?.negativePrompt,
+        width: Number(req.body?.width || 1280), height: Number(req.body?.height || 704), seconds: Number(req.body?.seconds || 5),
+        seed: Number(req.body?.seed ?? 42), filenamePrefix: String(req.body?.filenamePrefix || 'v4/shot'),
+        videoCfg: req.body?.videoCfg === undefined ? 1 : Number(req.body.videoCfg),
+        audioCfg: req.body?.audioCfg === undefined ? 1 : Number(req.body.audioCfg),
+      };
+      const job = startJob('shot', 'Generate shot (LTX-2.5 with audio)', async () => {
+        await supervisor.start();
+        const rendered = await renderLtx25T2v(params);
+        job.stage = 'generating'; job.message = `Generating ${rendered.frames} frames at ${rendered.outputWidth}x${rendered.outputHeight}…`;
+        const started = Date.now();
+        const { promptId, record } = await supervisor.runPrompt(rendered.graph, { timeoutMs: 30 * 60 * 1000 });
+        return { promptId, outputs: record.outputs, width: rendered.outputWidth, height: rendered.outputHeight, frames: rendered.frames, seconds: params.seconds, generationMs: Date.now() - started };
+      });
+      res.status(202).json({ job: publicJob(job) });
+    } catch (error) {
+      res.status(400).json({ error: error.message });
+    }
+  });
+
+  // One-call Phase 1 proof for the RX 9070 XT: keyframe model, then a video+audio shot.
+  app.post('/api/v4/proof', async (req, res) => {
+    try {
+      if (!(await store.packInstalled('z-image-turbo'))) return res.status(400).json({ error: 'Install the z-image-turbo model pack first.' });
+      if (!(await store.packInstalled('ltx-2.5'))) return res.status(400).json({ error: 'Install the ltx-2.5 model pack first.' });
+      const keyframe = { prompt: String(req.body?.keyframePrompt || 'Photorealistic cinematic film still of a lighthouse on a stormy coast at dusk, rain, dramatic natural light, 35mm, detailed skin and texture'), width: 1024, height: 576, seed: Number(req.body?.seed ?? 42), filenamePrefix: 'v4/proof-keyframe' };
+      const shot = { prompt: String(req.body?.shotPrompt || 'Cinematic live-action shot, the lighthouse beam sweeps through heavy rain as waves crash against the rocks, handheld camera slowly pushes in, storm wind and distant thunder'), seconds: Number(req.body?.seconds || 5), seed: Number(req.body?.seed ?? 42), filenamePrefix: 'v4/proof-shot' };
+      const job = startJob('proof', 'Proof: Z-Image-Turbo keyframe + LTX-2.5 shot', async () => {
+        await supervisor.start();
+        const startedKeyframe = Date.now();
+        const renderedKeyframe = await renderZImageTurbo(keyframe);
+        job.stage = 'keyframe'; job.percent = 10; job.message = 'Generating keyframe with Z-Image-Turbo…';
+        const keyframeResult = await supervisor.runPrompt(renderedKeyframe.graph, { timeoutMs: 10 * 60 * 1000 });
+        const renderedShot = await renderLtx25T2v(shot);
+        job.stage = 'shot'; job.percent = 35; job.message = `Generating ${renderedShot.frames}-frame LTX-2.5 shot with native audio…`;
+        const shotResult = await supervisor.runPrompt(renderedShot.graph, { timeoutMs: 30 * 60 * 1000 });
+        return {
+          keyframe: { promptId: keyframeResult.promptId, outputs: keyframeResult.record.outputs, ms: Date.now() - startedKeyframe },
+          shot: { promptId: shotResult.promptId, outputs: shotResult.record.outputs, width: renderedShot.outputWidth, height: renderedShot.outputHeight, frames: renderedShot.frames },
+        };
+      });
+      res.status(202).json({ job: publicJob(job) });
+    } catch (error) {
+      res.status(400).json({ error: error.message });
+    }
+  });
+
+  return { store, runtime, supervisor, jobs };
+}

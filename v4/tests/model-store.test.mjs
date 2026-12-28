@@ -57,7 +57,8 @@ test('v4 models manifest is valid and contains the chosen realism stack', async 
   assert.equal(ltx.gated, true);
   assert.equal(ltx.license.requireAcceptance, true);
   const ltxBytes = ltx.files.reduce((sum, file) => sum + file.bytes, 0);
-  assert.ok(ltxBytes > 38e9 && ltxBytes < 39e9, `unexpected LTX-2.5 pack size ${ltxBytes}`);
+  assert.ok(ltxBytes > 39e9 && ltxBytes < 40e9, `unexpected LTX-2.5 pack size ${ltxBytes}`);
+  assert.ok(ltx.files.some((file) => file.path.includes('latent-spatial-upscaler')));
   assert.ok(manifest.packs['ltx-2.5-refine'].dependsOn.includes('ltx-2.5'));
   const zImage = manifest.packs['z-image-turbo'];
   assert.equal(zImage.license.id, 'Apache-2.0');
