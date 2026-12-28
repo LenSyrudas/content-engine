@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
@@ -30,12 +31,22 @@ test('v4 API exposes model store, licence/install jobs, runtime install and gene
     install: async ({ onProgress }) => { onProgress?.({ stage: 'rocm', percent: 50, message: 'Installing ROCm wheels' }); return { installed: true, verified: true }; },
   };
   let engineRunning = false;
+  const inputDir = path.join(temporary, 'engine-input');
+  const outputDir = path.join(temporary, 'engine-output');
   const supervisor = {
-    state: () => ({ running: engineRunning }),
-    start: async () => { engineRunning = true; return { running: true }; },
+    state: () => ({ running: engineRunning, inputDir, outputDir }),
+    start: async () => { engineRunning = true; return { running: true, inputDir, outputDir }; },
     stop: async () => { engineRunning = false; return { running: false }; },
     runPrompt: async (graph) => {
-      if (graph['10']?.class_type === 'SaveImage') return { promptId: 'img-1', record: { outputs: { '10': { images: [{ filename: 'keyframe_00001_.png' }] } } } };
+      if (graph['10']?.class_type === 'SaveImage') {
+        await mkdir(path.join(outputDir, 'v4'), { recursive: true });
+        await writeFile(path.join(outputDir, 'v4', 'keyframe_00001_.png'), 'PNG');
+        return { promptId: 'img-1', record: { outputs: { '10': { images: [{ filename: 'keyframe_00001_.png', subfolder: 'v4', type: 'output' }] } } } };
+      }
+      if (graph['8']?.class_type === 'LoadImage') {
+        assert.equal(existsSync(path.join(inputDir, graph['8'].inputs.image)), true, 'scene route must copy the keyframe into the engine input folder');
+        return { promptId: 'i2v-1', record: { outputs: { '32': { images: [{ filename: 'scene_00001_.mp4', subfolder: 'v4', type: 'output' }] } } } };
+      }
       return { promptId: 'vid-1', record: { outputs: { '29': { images: [{ filename: 'shot_00001_.mp4' }] } } } };
     },
   };
@@ -100,6 +111,14 @@ test('v4 API exposes model store, licence/install jobs, runtime install and gene
   assert.equal(proofJob.result.shot.promptId, 'vid-1');
   assert.equal(proofJob.result.shot.frames, 121);
   assert.equal(proofJob.result.shot.width, 1280);
+
+  const scene = await postJson('/api/v4/generate/scene', { prompt: 'The lighthouse beam sweeps through rain', seconds: 5, seed: 3 });
+  assert.equal(scene.status, 202);
+  const sceneJob = await waitJob(scene.body.job.id);
+  assert.equal(sceneJob.status, 'done', JSON.stringify(sceneJob));
+  assert.equal(sceneJob.result.keyframe.promptId, 'img-1');
+  assert.equal(sceneJob.result.shot.promptId, 'i2v-1');
+  assert.equal(sceneJob.result.shot.files[0].filename, 'scene_00001_.mp4');
 
   const stopped = await postJson('/api/v4/engine/stop');
   assert.equal(stopped.body.engine.running, false);

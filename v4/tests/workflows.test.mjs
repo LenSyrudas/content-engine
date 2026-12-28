@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { loadWorkflowTemplate, ltxFramesForSeconds, renderLtx25T2v, renderZImageTurbo, workflowLinks } from '../server/workflows.mjs';
+import { loadWorkflowTemplate, ltxFramesForSeconds, renderLtx25I2v, renderLtx25T2v, renderZImageTurbo, workflowLinks } from '../server/workflows.mjs';
 
 test('v4 workflow templates are valid API graphs with every link pointing at a real node', async () => {
-  for (const name of ['z-image-turbo', 'ltx-2.5-t2v']) {
+  for (const name of ['z-image-turbo', 'ltx-2.5-t2v', 'ltx-2.5-i2v']) {
     const graph = await loadWorkflowTemplate(name);
     const ids = new Set(Object.keys(graph));
     assert.ok(ids.size > 5, `${name} should contain a full graph`);
@@ -57,4 +57,24 @@ test('LTX-2.5 T2V renders the native two-stage audio-video graph on the 8n+1 fra
   assert.match(rendered.graph['13'].inputs.sigmas, /^1\.0, 0\.99375/);
   assert.match(rendered.graph['22'].inputs.sigmas, /^0\.85, 0\.7250/);
   await assert.rejects(renderLtx25T2v({ prompt: 'x', seconds: 16 }), /between 1 and 15/);
+});
+
+test('LTX-2.5 I2V renders the image-conditioned two-stage graph with first-frame conditioning', async () => {
+  const rendered = await renderLtx25I2v({ prompt: 'The lighthouse beam sweeps across the storm', imageName: 'scene-keyframe.png', seconds: 5, seed: 9, firstFrameStrength: 0.65 });
+  assert.equal(rendered.outputNodeId, '32');
+  assert.equal(rendered.outputWidth, 1280);
+  assert.equal(rendered.outputHeight, 704);
+  assert.equal(rendered.frames, 121);
+  assert.equal(rendered.graph['8'].class_type, 'LoadImage');
+  assert.equal(rendered.graph['8'].inputs.image, 'scene-keyframe.png');
+  assert.equal(rendered.graph['10'].class_type, 'LTXVImgToVideoInplace');
+  assert.equal(rendered.graph['10'].inputs.strength, 0.65);
+  assert.deepEqual(rendered.graph['10'].inputs.image, ['8', 0]);
+  assert.equal(rendered.graph['21'].class_type, 'LTXVImgToVideoInplace');
+  assert.equal(rendered.graph['21'].inputs.strength, 1);
+  assert.deepEqual(rendered.graph['21'].inputs.latent, ['20', 0]);
+  assert.equal(rendered.graph['18'].class_type, 'LTXVSeparateAVLatent');
+  assert.equal(rendered.graph['31'].class_type, 'CreateVideo');
+  assert.equal(rendered.graph['32'].class_type, 'SaveVideo');
+  await assert.rejects(renderLtx25I2v({ prompt: 'x' }), /image filename/i);
 });

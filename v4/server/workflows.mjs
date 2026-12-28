@@ -67,6 +67,32 @@ export async function renderLtx25T2v({
   };
 }
 
+export async function renderLtx25I2v({
+  prompt, negativePrompt = 'blurry, low quality, distorted, static image, text, watermark', imageName,
+  width = 1280, height = 704, seconds = 5, seed = 42, filenamePrefix = 'v4/shot-i2v',
+  videoCfg = 1, audioCfg = 1, fps = 24, firstFrameStrength = 0.7,
+}) {
+  if (!String(prompt || '').trim()) throw new Error('A prompt is required for LTX-2.5.');
+  if (!String(imageName || '').trim()) throw new Error('An input image filename is required for LTX-2.5 image-to-video.');
+  if (!Number.isFinite(seconds) || seconds < 1 || seconds > 15) throw new Error('LTX-2.5 clip duration must be between 1 and 15 seconds.');
+  const strength = Math.min(1, Math.max(0, Number(firstFrameStrength)));
+  const latentWidth = Math.max(64, Math.round(width / 64) * 32);
+  const latentHeight = Math.max(64, Math.round(height / 64) * 32);
+  const frames = ltxFramesForSeconds(seconds, fps);
+  const template = await loadWorkflowTemplate('ltx-2.5-i2v');
+  return {
+    graph: substituteWorkflow(template, {
+      prompt: String(prompt), negative_prompt: String(negativePrompt), image_name: String(imageName),
+      latent_width: latentWidth, latent_height: latentHeight, frames, fps, seed: Math.trunc(seed),
+      video_cfg: videoCfg, audio_cfg: audioCfg, filename_prefix: filenamePrefix, first_frame_strength: strength,
+    }),
+    outputWidth: latentWidth * 2,
+    outputHeight: latentHeight * 2,
+    frames,
+    outputNodeId: '32',
+  };
+}
+
 export function workflowLinks(graph) {
   const links = [];
   for (const [id, node] of Object.entries(graph || {})) {

@@ -3,6 +3,7 @@ import { createEngineRuntime, resolvePythonPath } from './engine-runtime.mjs';
 import { createEngineSupervisor } from './engine-supervisor.mjs';
 import { createModelStore, loadV4Manifest } from './model-store.mjs';
 import { createPythonDownloader } from './python-download.mjs';
+import { runKeyframeToShot } from './scene.mjs';
 import { renderLtx25T2v, renderZImageTurbo } from './workflows.mjs';
 
 /**
@@ -170,6 +171,41 @@ export async function registerV4Routes(app, options) {
         const { promptId, record } = await supervisor.runPrompt(rendered.graph, { timeoutMs: 30 * 60 * 1000 });
         return { promptId, outputs: record.outputs, width: rendered.outputWidth, height: rendered.outputHeight, frames: rendered.frames, seconds: params.seconds, generationMs: Date.now() - started };
       });
+      res.status(202).json({ job: publicJob(job) });
+    } catch (error) {
+      res.status(400).json({ error: error.message });
+    }
+  });
+
+  // Keyframe (Z-Image-Turbo) → image-to-video (LTX-2.5 with native audio) as one scene job.
+  app.post('/api/v4/generate/scene', async (req, res) => {
+    try {
+      if (!(await store.packInstalled('z-image-turbo'))) return res.status(400).json({ error: 'Install the z-image-turbo model pack first.' });
+      if (!(await store.packInstalled('ltx-2.5'))) return res.status(400).json({ error: 'Install the ltx-2.5 model pack first.' });
+      const width = Number(req.body?.width || 1280);
+      const height = Number(req.body?.height || 704);
+      // Keyframes keep the shot's aspect ratio at roughly a 1024x576 pixel budget (multiple of 16).
+      const scale = Math.sqrt((1024 * 576) / (width * height));
+      const keyframeWidth = Math.max(256, Math.round((width * scale) / 16) * 16);
+      const keyframeHeight = Math.max(256, Math.round((height * scale) / 16) * 16);
+      const keyframe = {
+        prompt: String(req.body?.keyframePrompt || req.body?.prompt || ''),
+        width: Number(req.body?.keyframeWidth || keyframeWidth),
+        height: Number(req.body?.keyframeHeight || keyframeHeight),
+        seed: Number(req.body?.seed ?? 42), filenamePrefix: String(req.body?.keyframePrefix || 'v4/scene-keyframe'),
+      };
+      const shot = {
+        prompt: String(req.body?.prompt || keyframe.prompt), negativePrompt: req.body?.negativePrompt,
+        width, height, seconds: Number(req.body?.seconds || 5), seed: Number(req.body?.seed ?? 42),
+        filenamePrefix: String(req.body?.shotPrefix || 'v4/scene-shot'),
+        videoCfg: req.body?.videoCfg === undefined ? 1 : Number(req.body.videoCfg),
+        audioCfg: req.body?.audioCfg === undefined ? 1 : Number(req.body.audioCfg),
+        firstFrameStrength: req.body?.firstFrameStrength === undefined ? 0.7 : Number(req.body.firstFrameStrength),
+      };
+      const job = startJob('scene', 'Generate scene (keyframe → I2V shot)', async () => runKeyframeToShot({
+        supervisor, store: { packInstalled: store.packInstalled }, keyframe, shot,
+        onStage: ({ stage, message }) => { job.stage = stage; job.message = message; },
+      }));
       res.status(202).json({ job: publicJob(job) });
     } catch (error) {
       res.status(400).json({ error: error.message });

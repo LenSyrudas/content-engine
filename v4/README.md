@@ -1,7 +1,7 @@
 # Content Engine v4 — Local Realism Film Studio
 
-Status: **Phase 0 scaffold started** (model manifest, app-owned model store, decision record).
-The v3/3.9.x app stays runnable in parallel until the v4 engine proves a complete shot end-to-end.
+Status: **Phase 1 verified on hardware (RX 9070 XT, ROCm 7.2.1) — Phase 2 started.**
+The v4 hidden engine installed on the AMD machine, verified ROCm, downloaded Z-Image-Turbo + LTX-2.5, and generated a 1024×576 Z-Image keyframe plus a 5 s 1280×704 LTX-2.5 clip with native audio (`PHASE 1 PROOF PASSED`). The v3/3.9.x app stays runnable in parallel until the v4 UI rewrite is complete.
 
 ## Goal
 
@@ -92,8 +92,8 @@ rerolling the take; Dub-It re-voices without touching picture.
 | Phase | Scope | Status |
 |---|---|---|
 | 0 | Decision record, `v4/models.json` manifest, model store + tests | **Done** |
-| 1 | Runtime installer (ROCm env + hidden engine + requirements lock), engine supervisor, native API workflow templates (Z-Image-Turbo, LTX-2.5 T2V with audio), v4 API routes, proof CLI; one real shot on the RX 9070 XT | **Implemented; on-hardware proof pending** |
-| 2 | Film pipeline: shot list schema, keyframe continuity, DFR refine pack, Retake, ACE-Step, Kokoro/Qwen3-TTS, editorial assembly and mastering | Planned |
+| 1 | Runtime installer (ROCm env + hidden engine + requirements lock), engine supervisor, native API workflow templates (Z-Image-Turbo, LTX-2.5 T2V with audio), v4 API routes, proof CLI; one real shot on the RX 9070 XT | **Done — verified on RX 9070 XT hardware** |
+| 2 | Film pipeline: Z-Image keyframe → LTX-2.5 I2V scene (`runKeyframeToShot`, `/api/v4/generate/scene`), shot list schema, FLF2V continuity, DFR refine pack, Retake, ACE-Step, Kokoro/Qwen3-TTS, editorial assembly and mastering | **Started** (I2V + scene done, tests pending hardware re-run); rest planned |
 | 3 | UI rewire: single Models page (install/size/licence/status), remove ComfyUI/provider/folder/endpoint/workflow UI and v3 ComfyUI server modules | Planned |
 | 4 | Packaging (installer bundles engine/runtime, downloads models on consent), low-VRAM fallback, optional CUDA build | Planned |
 
@@ -102,7 +102,9 @@ rerolling the take; Dub-It re-voices without touching picture.
 - `v4/server/engine-runtime.mjs` — installs the isolated Python 3.12 runtime (copied from the bundled interpreter), pip, AMD ROCm 7.2.1 wheels, pinned engine requirements, and the ComfyUI 0.48.2 headless source; verifies `torch.cuda.is_available()` on the ROCm GPU.
 - `v4/server/engine-supervisor.mjs` — boots the hidden engine on an app-owned ephemeral loopback port with `--disable-all-custom-nodes`, app-owned model paths, input/output/temp folders; submits prompts and rejects prompts on HTTP errors with execution-error tracebacks.
 - `v4/server/api.mjs` — `/api/v4/state`, model licence/install/verify/remove, runtime install, engine start/stop, `/api/v4/generate/keyframe`, `/api/v4/generate/shot`, `/api/v4/proof`; registered on the existing server when `v4/models.json` is present.
-- `v4/engine/workflows/` — native API templates derived from the official ComfyUI 0.48.2 vertical templates: `z-image-turbo.json` (8-step keyframe graph) and `ltx-2.5-t2v.json` (two-stage LTX-2.5 graph: half-res stage 1 → spatial upscaler → 3-step stage 2 → tiled video decode + audio VAE decode → CreateVideo → SaveVideo).
+- `v4/engine/workflows/` — native API templates derived from the official ComfyUI 0.48.2 vertical templates: `z-image-turbo.json` (8-step keyframe graph), `ltx-2.5-t2v.json` (two-stage LTX-2.5 T2V graph: half-res stage 1 → spatial upscaler → 3-step stage 2 → tiled video decode + audio VAE decode → CreateVideo → SaveVideo), and `ltx-2.5-i2v.json` (same two-stage graph with `LoadImage` + `LTXVImgToVideoInplace` first-frame conditioning in both stages; 0.7 first-frame strength, 1.0 at stage 2).
+- `v4/server/scene.mjs` — `runKeyframeToShot`: generates a Z-Image keyframe, copies it into the engine input folder, then runs LTX-2.5 image-to-video with native audio. Exposed as `/api/v4/generate/scene`.
+- On-hardware notes: the v4 engine/runtime lives in a space-free path (`%LOCALAPPDATA%\\ContentEngineV4` by default) because ROCm's `offload-arch.exe` fails on paths with spaces; Node `fetch` network failures fall back to Python `urllib` (Windows proxy/cert store) for both engine and model downloads.
 - `v4/scripts/proof.mjs` — on-machine proof for the RX 9070 XT:
   ```
   set HF_TOKEN=hf_...   # after accepting the LTX-2.5 licence on HuggingFace
