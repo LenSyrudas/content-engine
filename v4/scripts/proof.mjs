@@ -1,8 +1,9 @@
 #!/usr/bin/env node
-// Phase 1 proof for the RX 9070 XT (Windows 11 + ROCm 7.2.1).
+// Phase 1/2 proof for the RX 9070 XT (Windows 11 + ROCm 7.2.1).
 // Usage:
 //   node v4\scripts\proof.mjs --check
 //   node v4\scripts\proof.mjs --install-runtime --install-models --accept-license
+//   node v4\scripts\proof.mjs --sequence        (keyframe -> I2V shot -> continuous FLF2V shot)
 // Environment: HF_TOKEN for the gated LTX-2.5 download (after accepting its licence on HuggingFace).
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, renameSync } from 'node:fs';
@@ -13,6 +14,7 @@ import { createEngineRuntime } from '../server/engine-runtime.mjs';
 import { createEngineSupervisor } from '../server/engine-supervisor.mjs';
 import { createModelStore, loadV4Manifest } from '../server/model-store.mjs';
 import { createPythonDownloader } from '../server/python-download.mjs';
+import { runSequence } from '../server/scene.mjs';
 import { renderLtx25T2v, renderZImageTurbo } from '../server/workflows.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -37,6 +39,8 @@ Options:
   --force-runtime    Reinstall the ROCm wheels, requirements and engine from scratch.
   --install-models   Download/verify missing model packs.
   --accept-license   Accept the LTX-2.5 Community Licence for this run.
+  --sequence         Phase 2.1 proof: 2-shot continuous sequence (keyframe -> I2V shot, then
+                     previous final frame -> FLF2V shot) instead of the single T2V shot.
   --data-dir <dir>   Where engine/models live. Default: %LOCALAPPDATA%\\ContentEngineV4
                      (must not contain spaces — ROCm's offload-arch fails on such paths).
   --python <exe>     Python 3.12 interpreter to copy into the isolated engine runtime.
@@ -187,21 +191,47 @@ try {
     const engine = await supervisor.start();
     log(`Engine ready on ${engine.endpoint}`);
 
-    log('Z-Image-Turbo keyframe…');
-    const keyframeStarted = Date.now();
-    const keyframe = await renderZImageTurbo({
-      prompt: keyframePrompt, width: Number(option('keyframe-width', '1024')), height: Number(option('keyframe-height', '576')), seed, filenamePrefix: 'v4/proof-keyframe',
-    });
-    const keyframeResult = await supervisor.runPrompt(keyframe.graph, { timeoutMs: 10 * 60 * 1000 });
-    log(`Keyframe done in ${((Date.now() - keyframeStarted) / 1000).toFixed(1)}s: ${JSON.stringify(keyframeResult.record.outputs)}`);
+    if (flag('sequence')) {
+      const sequenceStarted = Date.now();
+      const width = Number(option('width', '1280'));
+      const height = Number(option('height', '704'));
+      log('Phase 2.1 sequence proof: shot 1 = keyframe → I2V; shot 2 = shot 1 final frame → FLF2V…');
+      const result = await runSequence({
+        supervisor, store, width, height,
+        shots: [
+          { id: 'shot-1', mode: 'i2v', keyframePrompt, prompt: shotPrompt, seconds, seed },
+          {
+            id: 'shot-2', mode: 'continuous', seed: seed + 1, seconds,
+            lastFramePrompt: option('last-frame-prompt', 'Photorealistic cinematic film still on the same stormy coast at dusk, the lighthouse door open with warm light spilling out, same framing and lighting, rain'),
+            prompt: option('continuation-prompt', 'Continuous live-action shot, the lighthouse keeper pushes the door open and steps out into the rain, camera slowly pushes in, storm wind and distant thunder'),
+          },
+        ],
+        onStage: ({ stage, shotId, message }) => log(`[${stage}${shotId ? ` ${shotId}` : ''}] ${message}`),
+      });
+      for (const shot of result.shots) {
+        log(`${shot.id} (${shot.mode}) done in ${(shot.ms / 1000).toFixed(1)}s (${shot.width}x${shot.height}, ${shot.frames} frames): ${JSON.stringify(shot.files)}`);
+        log(`  video: ${shot.videoPath}`);
+        log(`  last frame: ${shot.finalFramePath}`);
+      }
+      log(`Sequence total ${((Date.now() - sequenceStarted) / 1000).toFixed(1)}s · outputs in ${engine.outputDir}`);
+      log('PHASE 2.1 SEQUENCE PROOF PASSED');
+    } else {
+      log('Z-Image-Turbo keyframe…');
+      const keyframeStarted = Date.now();
+      const keyframe = await renderZImageTurbo({
+        prompt: keyframePrompt, width: Number(option('keyframe-width', '1024')), height: Number(option('keyframe-height', '576')), seed, filenamePrefix: 'v4/proof-keyframe',
+      });
+      const keyframeResult = await supervisor.runPrompt(keyframe.graph, { timeoutMs: 10 * 60 * 1000 });
+      log(`Keyframe done in ${((Date.now() - keyframeStarted) / 1000).toFixed(1)}s: ${JSON.stringify(keyframeResult.record.outputs)}`);
 
-    log(`LTX-2.5 T2V shot (${seconds}s with native audio)…`);
-    const shotStarted = Date.now();
-    const shot = await renderLtx25T2v({ prompt: shotPrompt, seconds, seed, filenamePrefix: 'v4/proof-shot', width: Number(option('width', '1280')), height: Number(option('height', '704')) });
-    const shotResult = await supervisor.runPrompt(shot.graph, { timeoutMs: 30 * 60 * 1000 });
-    log(`Shot done in ${((Date.now() - shotStarted) / 1000).toFixed(1)}s (${shot.outputWidth}x${shot.outputHeight}, ${shot.frames} frames, 24fps + audio): ${JSON.stringify(shotResult.record.outputs)}`);
-    log(`Outputs are in: ${engine.outputDir}`);
-    log('PHASE 1 PROOF PASSED');
+      log(`LTX-2.5 T2V shot (${seconds}s with native audio)…`);
+      const shotStarted = Date.now();
+      const shot = await renderLtx25T2v({ prompt: shotPrompt, seconds, seed, filenamePrefix: 'v4/proof-shot', width: Number(option('width', '1280')), height: Number(option('height', '704')) });
+      const shotResult = await supervisor.runPrompt(shot.graph, { timeoutMs: 30 * 60 * 1000 });
+      log(`Shot done in ${((Date.now() - shotStarted) / 1000).toFixed(1)}s (${shot.outputWidth}x${shot.outputHeight}, ${shot.frames} frames, 24fps + audio): ${JSON.stringify(shotResult.record.outputs)}`);
+      log(`Outputs are in: ${engine.outputDir}`);
+      log('PHASE 1 PROOF PASSED');
+    }
   } finally {
     await supervisor.stop().catch(() => {});
   }

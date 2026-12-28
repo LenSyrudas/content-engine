@@ -1,6 +1,7 @@
 import { copyFile, mkdir } from 'node:fs/promises';
 import path from 'node:path';
-import { renderLtx25I2v, renderZImageTurbo } from './workflows.mjs';
+import { extractLastFrame } from './media.mjs';
+import { renderLtx25Flf2v, renderLtx25I2v, renderLtx25T2v, renderZImageTurbo } from './workflows.mjs';
 
 export function outputFilesFromRecord(record) {
   const files = [];
@@ -18,40 +19,189 @@ export function outputFilePath(outputDir, file) {
   return path.resolve(outputDir, file.subfolder || '', file.filename);
 }
 
+const isVideoFile = (file) => /\.(mp4|mov|mkv|webm)$/i.test(file.filename);
+const isImageFile = (file) => /\.(png|jpe?g|webp)$/i.test(file.filename);
+const safeSegment = (value) => String(value || 'shot').replace(/[^a-zA-Z0-9_-]/g, '_');
+
+function frameDimensions(width, height) {
+  return { width: Math.max(256, Math.round(width / 16) * 16), height: Math.max(256, Math.round(height / 16) * 16) };
+}
+
+// Keyframes keep the shot's aspect ratio on a ~1024x576 pixel budget (multiples of 16) unless the
+// shot overrides keyframeWidth/keyframeHeight explicitly.
+function keyframeDimensions(width, height) {
+  const scale = Math.sqrt((1024 * 576) / (width * height));
+  return frameDimensions(width * scale, height * scale);
+}
+
+async function generateKeyframe({ supervisor, engine, prompt, width, height, seed, filenamePrefix, inputName, label = 'keyframe' }) {
+  const rendered = await renderZImageTurbo({ prompt, width, height, seed, filenamePrefix });
+  const result = await supervisor.runPrompt(rendered.graph, { timeoutMs: 10 * 60 * 1000 });
+  const files = outputFilesFromRecord(result.record);
+  const imageFile = files.find(isImageFile);
+  if (!imageFile) throw new Error(`Z-Image-Turbo finished the ${label} without an image output: ${JSON.stringify(files)}`);
+  const sourcePath = outputFilePath(engine.outputDir, imageFile);
+  await mkdir(engine.inputDir, { recursive: true });
+  await copyFile(sourcePath, path.join(engine.inputDir, inputName));
+  return { promptId: result.promptId, files, path: sourcePath, inputName };
+}
+
+async function importFrame({ engine, sourcePath, inputName }) {
+  await mkdir(engine.inputDir, { recursive: true });
+  await copyFile(sourcePath, path.join(engine.inputDir, inputName));
+  return inputName;
+}
+
 /**
- * Z-Image-Turbo keyframe → copy into the engine input folder → LTX-2.5 image-to-video shot with
- * native audio. This is the first scene primitive of the v4 movie pipeline.
+ * Generates one shot of a film:
+ *   t2v        — LTX-2.5 text-to-video with native audio
+ *   i2v        — Z-Image-Turbo keyframe → LTX-2.5 image-to-video
+ *   flf2v      — Z-Image-Turbo first + last keyframes → LTX-2.5 interpolation
+ *   continuous — previous shot's final frame as the first frame; FLF2V when lastFramePrompt is
+ *                given, otherwise I2V animating forward from that frame
+ * After each take renders, the final frame is extracted for continuity into the next shot.
  */
-export async function runKeyframeToShot({ supervisor, store, keyframe, shot, onStage }) {
-  if (!(await store.packInstalled('z-image-turbo'))) throw new Error('Install the z-image-turbo model pack first.');
+export async function runShot({ supervisor, store, shot, previousFinalFrame = null, frameDir = null, lastFrameExtractor = extractLastFrame, onStage }) {
+  const id = shot.id || 'shot';
+  const mode = shot.mode || 'i2v';
+  if (!['t2v', 'i2v', 'flf2v', 'continuous'].includes(mode)) throw new Error(`Unknown shot mode: ${mode}`);
+  const continuousFlf2v = mode === 'continuous' && Boolean(shot.lastFramePrompt);
+  const usesZImage = mode === 'i2v' || mode === 'flf2v' || continuousFlf2v;
+  if (usesZImage && !(await store.packInstalled('z-image-turbo'))) throw new Error('Install the z-image-turbo model pack first.');
   if (!(await store.packInstalled('ltx-2.5'))) throw new Error('Install the ltx-2.5 model pack first.');
+  if (mode === 'continuous' && !previousFinalFrame) throw new Error('A continuous shot requires the previous shot final frame.');
+  if (mode === 'flf2v' && !shot.lastFramePrompt) throw new Error('An flf2v shot requires lastFramePrompt.');
+  if (!String(shot.prompt || '').trim()) throw new Error('A prompt is required for the shot.');
+
   await supervisor.start();
   const engine = supervisor.state();
   if (!engine.inputDir || !engine.outputDir) throw new Error('The engine supervisor did not report its workspace folders.');
 
-  onStage?.({ stage: 'keyframe', message: 'Generating keyframe with Z-Image-Turbo…' });
-  const keyframeStarted = Date.now();
-  const renderedKeyframe = await renderZImageTurbo(keyframe);
-  const keyframeResult = await supervisor.runPrompt(renderedKeyframe.graph, { timeoutMs: 10 * 60 * 1000 });
-  const keyframeFiles = outputFilesFromRecord(keyframeResult.record);
-  const keyframeFile = keyframeFiles.find((file) => /\.(png|jpe?g|webp)$/i.test(file.filename));
-  if (!keyframeFile) throw new Error(`Z-Image-Turbo finished without an image output: ${JSON.stringify(keyframeFiles)}`);
-  const keyframePath = outputFilePath(engine.outputDir, keyframeFile);
+  const width = Number(shot.width || 1280);
+  const height = Number(shot.height || 704);
+  const kfRaw = shot.keyframeWidth || shot.keyframeHeight
+    ? frameDimensions(Number(shot.keyframeWidth || width), Number(shot.keyframeHeight || height))
+    : keyframeDimensions(width, height);
+  const framesDir = frameDir || path.join(engine.outputDir, 'v4', 'continuity');
+  await mkdir(framesDir, { recursive: true });
+  const safeId = safeSegment(id);
+  const stamp = `${Date.now()}-${Math.round(Math.random() * 1e6)}`;
+  const baseSeed = Math.trunc(Number(shot.seed ?? 42));
+  const takes = Math.max(1, Math.min(3, Math.trunc(Number(shot.takes || 1))));
+  const prefix = String(shot.filenamePrefix || 'v4/shot').replace(/\/+$/, '');
 
-  const inputName = `v4-scene-${Date.now()}-${Math.round(Math.random() * 1e6)}.png`;
-  await mkdir(engine.inputDir, { recursive: true });
-  await copyFile(keyframePath, path.join(engine.inputDir, inputName));
+  let keyframes = { promptId: null, firstPromptId: null, lastPromptId: null, firstPath: null, lastPath: null, files: [] };
+  let firstImageName = null;
+  let lastImageName = null;
 
-  onStage?.({ stage: 'shot', message: 'Generating LTX-2.5 image-to-video shot with native audio…' });
-  const shotStarted = Date.now();
-  const renderedShot = await renderLtx25I2v({ ...shot, imageName: inputName });
-  const shotResult = await supervisor.runPrompt(renderedShot.graph, { timeoutMs: 30 * 60 * 1000 });
-  const shotFiles = outputFilesFromRecord(shotResult.record);
+  if (mode === 'i2v' || mode === 'flf2v') {
+    onStage?.({ stage: 'keyframe', message: 'Generating first keyframe with Z-Image-Turbo…' });
+    const firstPrompt = shot.firstFramePrompt || shot.keyframePrompt || shot.prompt;
+    const first = await generateKeyframe({
+      supervisor, engine, prompt: firstPrompt, width: kfRaw.width, height: kfRaw.height, seed: baseSeed,
+      filenamePrefix: `${prefix}-keyframe`, inputName: `first-${safeId}-${stamp}.png`, label: 'first keyframe',
+    });
+    keyframes = { ...keyframes, promptId: first.promptId, firstPromptId: first.promptId, firstPath: first.path, files: first.files };
+    firstImageName = first.inputName;
+    if (mode === 'flf2v') {
+      const last = await generateKeyframe({
+        supervisor, engine, prompt: shot.lastFramePrompt, width: kfRaw.width, height: kfRaw.height, seed: baseSeed + 1,
+        filenamePrefix: `${prefix}-last-keyframe`, inputName: `last-${safeId}-${stamp}.png`, label: 'last keyframe',
+      });
+      keyframes = { ...keyframes, lastPromptId: last.promptId, lastPath: last.path };
+      lastImageName = last.inputName;
+    }
+  } else {
+    onStage?.({ stage: 'keyframe', message: continuousFlf2v ? 'Anchoring the first frame on the previous shot and generating the last keyframe…' : 'Using the previous shot final frame as this shot first frame…' });
+    firstImageName = await importFrame({ engine, sourcePath: previousFinalFrame, inputName: `first-${safeId}-${stamp}.png` });
+    keyframes = { ...keyframes, firstPath: previousFinalFrame };
+    if (continuousFlf2v) {
+      const last = await generateKeyframe({
+        supervisor, engine, prompt: shot.lastFramePrompt, width: kfRaw.width, height: kfRaw.height, seed: baseSeed + 1,
+        filenamePrefix: `${prefix}-last-keyframe`, inputName: `last-${safeId}-${stamp}.png`, label: 'last keyframe',
+      });
+      keyframes = { ...keyframes, lastPromptId: last.promptId, lastPath: last.path };
+      lastImageName = last.inputName;
+    }
+  }
+
+  const results = [];
+  for (let take = 0; take < takes; take += 1) {
+    const seed = baseSeed + take * 7919;
+    const filenamePrefix = takes > 1 ? `${prefix}-t${take + 1}` : prefix;
+    onStage?.({ stage: 'shot', message: `Generating shot ${id}${takes > 1 ? ` (take ${take + 1}/${takes})` : ''} with LTX-2.5…`, take });
+    const started = Date.now();
+    let rendered;
+    if (mode === 't2v') {
+      rendered = await renderLtx25T2v({ prompt: shot.prompt, negativePrompt: shot.negativePrompt, width, height, seconds: shot.seconds, seed, filenamePrefix, videoCfg: shot.videoCfg, audioCfg: shot.audioCfg, fps: shot.fps });
+    } else if (mode === 'flf2v' || continuousFlf2v) {
+      rendered = await renderLtx25Flf2v({
+        prompt: shot.prompt, negativePrompt: shot.negativePrompt, firstImageName, lastImageName, width, height, seconds: shot.seconds,
+        seed, filenamePrefix, videoCfg: shot.videoCfg, audioCfg: shot.audioCfg, fps: shot.fps,
+        firstGuideStrength: shot.firstGuideStrength, lastGuideStrength: shot.lastGuideStrength,
+      });
+    } else {
+      rendered = await renderLtx25I2v({
+        prompt: shot.prompt, negativePrompt: shot.negativePrompt, imageName: firstImageName, width, height, seconds: shot.seconds,
+        seed, filenamePrefix, videoCfg: shot.videoCfg, audioCfg: shot.audioCfg, fps: shot.fps, firstFrameStrength: shot.firstFrameStrength,
+      });
+    }
+    const result = await supervisor.runPrompt(rendered.graph, { timeoutMs: Number(shot.timeoutMs || 30 * 60 * 1000) });
+    const files = outputFilesFromRecord(result.record);
+    const videoFile = files.find(isVideoFile);
+    let videoPath = null;
+    let lastFramePath = null;
+    if (videoFile) {
+      videoPath = outputFilePath(engine.outputDir, videoFile);
+      lastFramePath = await lastFrameExtractor(videoPath, path.join(framesDir, `${safeId}-take${take + 1}-last.png`), { python: engine.python || null });
+    }
+    results.push({ take: take + 1, seed, promptId: result.promptId, files, videoPath, lastFramePath, width: rendered.outputWidth, height: rendered.outputHeight, frames: rendered.frames, ms: Date.now() - started });
+  }
+  const selected = results[0];
   return {
-    keyframe: { promptId: keyframeResult.promptId, files: keyframeFiles, path: keyframePath, ms: Date.now() - keyframeStarted },
-    shot: {
-      promptId: shotResult.promptId, files: shotFiles, width: renderedShot.outputWidth, height: renderedShot.outputHeight,
-      frames: renderedShot.frames, ms: Date.now() - shotStarted,
-    },
+    id, mode, keyframes, takes: results, selectedTake: 1, promptId: selected.promptId, files: selected.files,
+    videoPath: selected.videoPath, finalFramePath: selected.lastFramePath, width: selected.width, height: selected.height,
+    frames: selected.frames, ms: selected.ms,
   };
+}
+
+export async function runKeyframeToShot({ supervisor, store, keyframe, shot, onStage, lastFrameExtractor }) {
+  const result = await runShot({
+    supervisor, store, lastFrameExtractor,
+    shot: {
+      id: shot.id || 'scene', mode: 'i2v', prompt: shot.prompt, negativePrompt: shot.negativePrompt,
+      width: shot.width, height: shot.height, seconds: shot.seconds, seed: shot.seed ?? keyframe.seed ?? 42,
+      keyframePrompt: keyframe.prompt, keyframeWidth: keyframe.width, keyframeHeight: keyframe.height,
+      filenamePrefix: shot.filenamePrefix || 'v4/scene', videoCfg: shot.videoCfg, audioCfg: shot.audioCfg,
+      firstFrameStrength: shot.firstFrameStrength, takes: shot.takes || 1,
+    },
+    onStage: (event) => onStage?.({ stage: event.stage === 'keyframe' ? 'keyframe' : 'shot', message: event.message }),
+  });
+  return {
+    keyframe: { promptId: result.keyframes.promptId, files: result.keyframes.files, path: result.keyframes.firstPath },
+    shot: {
+      promptId: result.promptId, files: result.files, videoPath: result.videoPath, finalFramePath: result.finalFramePath,
+      width: result.width, height: result.height, frames: result.frames,
+    },
+    takes: result.takes, finalFramePath: result.finalFramePath,
+  };
+}
+
+export async function runSequence({ supervisor, store, shots, width = 1280, height = 704, frameDir = null, lastFrameExtractor, onStage }) {
+  if (!Array.isArray(shots) || shots.length === 0) throw new Error('A sequence needs at least one shot.');
+  const results = [];
+  let previousFinalFrame = null;
+  for (let index = 0; index < shots.length; index += 1) {
+    const raw = shots[index] || {};
+    const shot = { width, height, ...raw, id: raw.id || `shot-${index + 1}` };
+    if (shot.mode === 'continuous' && index === 0) shot.mode = shot.lastFramePrompt ? 'flf2v' : 'i2v';
+    onStage?.({ stage: 'sequence', shotIndex: index, shotId: shot.id, message: `Shot ${index + 1}/${shots.length} (${shot.mode || 'i2v'})…` });
+    const result = await runShot({
+      supervisor, store, shot, previousFinalFrame, frameDir, lastFrameExtractor,
+      onStage: (event) => onStage?.({ ...event, shotIndex: index, shotId: shot.id }),
+    });
+    results.push(result);
+    previousFinalFrame = result.finalFramePath;
+  }
+  return { shots: results, finalFramePath: previousFinalFrame };
 }

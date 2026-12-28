@@ -85,10 +85,12 @@ export function createEngineSupervisor({
   }
 
   function state() {
+    let python = null;
+    try { python = runtime.launchInfo().python; } catch { /* runtime has no launch info yet */ }
     return {
       running, starting, port, endpoint: port ? `http://127.0.0.1:${port}` : null,
       pid: child?.pid || null, logTail: log.slice(-4000), error: lastError || null,
-      inputDir, outputDir, tempDir, modelConfigPath,
+      inputDir, outputDir, tempDir, modelConfigPath, python,
     };
   }
 

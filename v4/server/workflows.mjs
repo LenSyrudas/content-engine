@@ -93,6 +93,35 @@ export async function renderLtx25I2v({
   };
 }
 
+export async function renderLtx25Flf2v({
+  prompt, negativePrompt = 'blurry, low quality, distorted, static image, text, watermark', firstImageName, lastImageName,
+  width = 1280, height = 704, seconds = 5, seed = 42, filenamePrefix = 'v4/shot-flf2v',
+  videoCfg = 1, audioCfg = 1, fps = 24, firstGuideStrength = 0.7, lastGuideStrength = 0.7,
+}) {
+  if (!String(prompt || '').trim()) throw new Error('A prompt is required for LTX-2.5.');
+  if (!String(firstImageName || '').trim() || !String(lastImageName || '').trim()) throw new Error('First and last input image filenames are required for LTX-2.5 FLF2V.');
+  if (!Number.isFinite(seconds) || seconds < 1 || seconds > 15) throw new Error('LTX-2.5 clip duration must be between 1 and 15 seconds.');
+  // FLF2V is a single full-resolution stage; LTX-2.5 output dimensions are multiples of 32.
+  const outputWidth = Math.max(64, Math.round(width / 32) * 32);
+  const outputHeight = Math.max(64, Math.round(height / 32) * 32);
+  const frames = ltxFramesForSeconds(seconds, fps);
+  const clampStrength = (value, fallback) => Math.min(10, Math.max(0, Number.isFinite(Number(value)) ? Number(value) : fallback));
+  const template = await loadWorkflowTemplate('ltx-2.5-flf2v');
+  return {
+    graph: substituteWorkflow(template, {
+      prompt: String(prompt), negative_prompt: String(negativePrompt),
+      first_image_name: String(firstImageName), last_image_name: String(lastImageName),
+      width: outputWidth, height: outputHeight, frames, fps, seed: Math.trunc(seed),
+      video_cfg: videoCfg, audio_cfg: audioCfg, filename_prefix: filenamePrefix,
+      first_guide_strength: clampStrength(firstGuideStrength, 0.7), last_guide_strength: clampStrength(lastGuideStrength, 0.7),
+    }),
+    outputWidth,
+    outputHeight,
+    frames,
+    outputNodeId: '25',
+  };
+}
+
 export function workflowLinks(graph) {
   const links = [];
   for (const [id, node] of Object.entries(graph || {})) {

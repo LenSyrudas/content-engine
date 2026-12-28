@@ -52,7 +52,8 @@ test('v4 API exposes model store, licence/install jobs, runtime install and gene
   };
   const app = express();
   app.use(express.json());
-  await registerV4Routes(app, { dataRoot: temporary, engineRoot: root, python: 'python', manifest: { schema: 1, runtime: { id: 'test' }, packs: {} }, store, runtime, supervisor });
+  const lastFrameExtractor = async (_videoPath, outputPath) => { await mkdir(path.dirname(outputPath), { recursive: true }); const { writeFile } = await import('node:fs/promises'); await writeFile(outputPath, 'LAST'); return outputPath; };
+  await registerV4Routes(app, { dataRoot: temporary, engineRoot: root, python: 'python', manifest: { schema: 1, runtime: { id: 'test' }, packs: {} }, store, runtime, supervisor, lastFrameExtractor });
   const server = await new Promise((resolve) => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
   t.after(() => new Promise((resolve) => server.close(resolve)));
   const base = `http://127.0.0.1:${server.address().port}`;
@@ -119,6 +120,16 @@ test('v4 API exposes model store, licence/install jobs, runtime install and gene
   assert.equal(sceneJob.result.keyframe.promptId, 'img-1');
   assert.equal(sceneJob.result.shot.promptId, 'i2v-1');
   assert.equal(sceneJob.result.shot.files[0].filename, 'scene_00001_.mp4');
+
+  const sequence = await postJson('/api/v4/generate/sequence', { shots: [{ id: 'one', mode: 'i2v', prompt: 'A lighthouse in a storm' }, { id: 'two', mode: 'continuous', prompt: 'The keeper climbs the stairs' }] });
+  assert.equal(sequence.status, 202);
+  const sequenceJob = await waitJob(sequence.body.job.id);
+  assert.equal(sequenceJob.status, 'done', JSON.stringify(sequenceJob));
+  assert.equal(sequenceJob.result.shots.length, 2);
+  assert.equal(sequenceJob.result.shots[0].promptId, 'i2v-1');
+  assert.equal(sequenceJob.result.shots[1].promptId, 'i2v-1');
+  assert.equal((await postJson('/api/v4/generate/sequence', { shots: [] })).status, 400);
+  assert.equal((await postJson('/api/v4/generate/sequence', { shots: [{ mode: 'bogus', prompt: 'x' }] })).status, 400);
 
   const stopped = await postJson('/api/v4/engine/stop');
   assert.equal(stopped.body.engine.running, false);

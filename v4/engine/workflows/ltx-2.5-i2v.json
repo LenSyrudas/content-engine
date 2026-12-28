@@ -31,13 +31,21 @@
     "class_type": "LoadImage",
     "inputs": { "image": "{{image_name}}" }
   },
+  "33": {
+    "class_type": "ResizeImageMaskNode",
+    "inputs": { "input": ["8", 0], "resize_type": "scale longer dimension", "resize_type.longer_size": 1536, "scale_method": "lanczos" }
+  },
+  "34": {
+    "class_type": "LTXVPreprocess",
+    "inputs": { "image": ["33", 0], "img_compression": 18 }
+  },
   "9": {
     "class_type": "EmptyLTXVLatentVideo",
     "inputs": { "width": "{{latent_width}}", "height": "{{latent_height}}", "length": "{{frames}}", "batch_size": 1 }
   },
   "10": {
     "class_type": "LTXVImgToVideoInplace",
-    "inputs": { "vae": ["3", 0], "image": ["8", 0], "latent": ["9", 0], "strength": "{{first_frame_strength}}", "bypass": false }
+    "inputs": { "vae": ["3", 0], "image": ["34", 0], "latent": ["9", 0], "strength": "{{first_frame_strength}}", "bypass": false }
   },
   "11": {
     "class_type": "LTXVEmptyLatentAudio",
@@ -81,7 +89,7 @@
   },
   "21": {
     "class_type": "LTXVImgToVideoInplace",
-    "inputs": { "vae": ["3", 0], "image": ["8", 0], "latent": ["20", 0], "strength": 1, "bypass": false }
+    "inputs": { "vae": ["3", 0], "image": ["34", 0], "latent": ["20", 0], "strength": 1, "bypass": false }
   },
   "22": {
     "class_type": "LTXVConcatAVLatent",

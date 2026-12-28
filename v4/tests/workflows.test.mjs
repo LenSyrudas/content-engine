@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { loadWorkflowTemplate, ltxFramesForSeconds, renderLtx25I2v, renderLtx25T2v, renderZImageTurbo, workflowLinks } from '../server/workflows.mjs';
+import { loadWorkflowTemplate, ltxFramesForSeconds, renderLtx25Flf2v, renderLtx25I2v, renderLtx25T2v, renderZImageTurbo, workflowLinks } from '../server/workflows.mjs';
 
 test('v4 workflow templates are valid API graphs with every link pointing at a real node', async () => {
-  for (const name of ['z-image-turbo', 'ltx-2.5-t2v', 'ltx-2.5-i2v']) {
+  for (const name of ['z-image-turbo', 'ltx-2.5-t2v', 'ltx-2.5-i2v', 'ltx-2.5-flf2v']) {
     const graph = await loadWorkflowTemplate(name);
     const ids = new Set(Object.keys(graph));
     assert.ok(ids.size > 5, `${name} should contain a full graph`);
@@ -67,14 +67,61 @@ test('LTX-2.5 I2V renders the image-conditioned two-stage graph with first-frame
   assert.equal(rendered.frames, 121);
   assert.equal(rendered.graph['8'].class_type, 'LoadImage');
   assert.equal(rendered.graph['8'].inputs.image, 'scene-keyframe.png');
+  assert.equal(rendered.graph['33'].class_type, 'ResizeImageMaskNode');
+  assert.equal(rendered.graph['33'].inputs.resize_type, 'scale longer dimension');
+  assert.equal(rendered.graph['33'].inputs['resize_type.longer_size'], 1536);
+  assert.equal(rendered.graph['33'].inputs.scale_method, 'lanczos');
+  assert.deepEqual(rendered.graph['33'].inputs.input, ['8', 0]);
+  assert.equal(rendered.graph['34'].class_type, 'LTXVPreprocess');
+  assert.equal(rendered.graph['34'].inputs.img_compression, 18);
+  assert.deepEqual(rendered.graph['34'].inputs.image, ['33', 0]);
   assert.equal(rendered.graph['10'].class_type, 'LTXVImgToVideoInplace');
   assert.equal(rendered.graph['10'].inputs.strength, 0.65);
-  assert.deepEqual(rendered.graph['10'].inputs.image, ['8', 0]);
+  assert.deepEqual(rendered.graph['10'].inputs.image, ['34', 0]);
   assert.equal(rendered.graph['21'].class_type, 'LTXVImgToVideoInplace');
   assert.equal(rendered.graph['21'].inputs.strength, 1);
+  assert.deepEqual(rendered.graph['21'].inputs.image, ['34', 0]);
   assert.deepEqual(rendered.graph['21'].inputs.latent, ['20', 0]);
   assert.equal(rendered.graph['18'].class_type, 'LTXVSeparateAVLatent');
   assert.equal(rendered.graph['31'].class_type, 'CreateVideo');
   assert.equal(rendered.graph['32'].class_type, 'SaveVideo');
   await assert.rejects(renderLtx25I2v({ prompt: 'x' }), /image filename/i);
+});
+
+test('LTX-2.5 FLF2V renders the single-stage double-guide graph', async () => {
+  const rendered = await renderLtx25Flf2v({ prompt: 'The keeper raises the lantern', firstImageName: 'first.png', lastImageName: 'last.png', width: 1024, height: 576, seconds: 5, seed: 4, firstGuideStrength: 0.7, lastGuideStrength: 0.6 });
+  assert.equal(rendered.outputNodeId, '25');
+  assert.equal(rendered.frames, 121);
+  assert.equal(rendered.outputWidth, 1024);
+  assert.equal(rendered.outputHeight, 576);
+  assert.equal(rendered.graph['8'].inputs.image, 'first.png');
+  assert.equal(rendered.graph['9'].inputs.image, 'last.png');
+  assert.equal(rendered.graph['10'].inputs.width, 1024);
+  assert.equal(rendered.graph['10'].inputs.length, 121);
+  assert.equal(rendered.graph['26'].class_type, 'ResizeImageMaskNode');
+  assert.equal(rendered.graph['26'].inputs.resize_type, 'scale dimensions');
+  assert.equal(rendered.graph['26'].inputs['resize_type.width'], 1024);
+  assert.equal(rendered.graph['26'].inputs['resize_type.height'], 576);
+  assert.equal(rendered.graph['26'].inputs['resize_type.crop'], 'center');
+  assert.equal(rendered.graph['26'].inputs.scale_method, 'nearest-exact');
+  assert.deepEqual(rendered.graph['27'].inputs.input, ['9', 0]);
+  assert.equal(rendered.graph['28'].class_type, 'LTXVPreprocess');
+  assert.deepEqual(rendered.graph['28'].inputs.image, ['26', 0]);
+  assert.deepEqual(rendered.graph['29'].inputs.image, ['27', 0]);
+  assert.equal(rendered.graph['11'].class_type, 'LTXVAddGuide');
+  assert.equal(rendered.graph['11'].inputs.frame_idx, 0);
+  assert.equal(rendered.graph['11'].inputs.strength, 0.7);
+  assert.deepEqual(rendered.graph['11'].inputs.image, ['28', 0]);
+  assert.equal(rendered.graph['12'].class_type, 'LTXVAddGuide');
+  assert.equal(rendered.graph['12'].inputs.frame_idx, -1);
+  assert.equal(rendered.graph['12'].inputs.strength, 0.6);
+  assert.deepEqual(rendered.graph['12'].inputs.image, ['29', 0]);
+  assert.deepEqual(rendered.graph['12'].inputs.positive, ['11', 0]);
+  assert.equal(rendered.graph['16'].class_type, 'SamplerEulerAncestral');
+  assert.deepEqual(rendered.graph['19'].inputs.latent_image, ['14', 0]);
+  assert.deepEqual(rendered.graph['20'].inputs.av_latent, ['19', 1]);
+  assert.equal(rendered.graph['21'].class_type, 'LTXVCropGuides');
+  assert.deepEqual(rendered.graph['22'].inputs.samples, ['21', 2]);
+  assert.equal(rendered.graph['25'].class_type, 'SaveVideo');
+  await assert.rejects(renderLtx25Flf2v({ prompt: 'x', firstImageName: 'a.png' }), /First and last input image/i);
 });

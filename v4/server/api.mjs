@@ -3,7 +3,7 @@ import { createEngineRuntime, resolvePythonPath } from './engine-runtime.mjs';
 import { createEngineSupervisor } from './engine-supervisor.mjs';
 import { createModelStore, loadV4Manifest } from './model-store.mjs';
 import { createPythonDownloader } from './python-download.mjs';
-import { runKeyframeToShot } from './scene.mjs';
+import { runKeyframeToShot, runSequence } from './scene.mjs';
 import { renderLtx25T2v, renderZImageTurbo } from './workflows.mjs';
 
 /**
@@ -203,8 +203,38 @@ export async function registerV4Routes(app, options) {
         firstFrameStrength: req.body?.firstFrameStrength === undefined ? 0.7 : Number(req.body.firstFrameStrength),
       };
       const job = startJob('scene', 'Generate scene (keyframe → I2V shot)', async () => runKeyframeToShot({
-        supervisor, store: { packInstalled: store.packInstalled }, keyframe, shot,
+        supervisor, store: { packInstalled: store.packInstalled }, keyframe, shot, lastFrameExtractor: options.lastFrameExtractor,
         onStage: ({ stage, message }) => { job.stage = stage; job.message = message; },
+      }));
+      res.status(202).json({ job: publicJob(job) });
+    } catch (error) {
+      res.status(400).json({ error: error.message });
+    }
+  });
+
+  // Multi-shot sequence: shots chain via the previous shot's extracted final frame (continuity),
+  // with I2V, FLF2V, T2V or continuous modes and optional multiple takes per shot.
+  app.post('/api/v4/generate/sequence', async (req, res) => {
+    try {
+      const shots = req.body?.shots;
+      if (!Array.isArray(shots) || shots.length === 0) return res.status(400).json({ error: 'A sequence needs at least one shot.' });
+      if (shots.length > 12) return res.status(400).json({ error: 'A sequence can contain at most 12 shots per job.' });
+      for (const shot of shots) {
+        if (!shot || typeof shot !== 'object') return res.status(400).json({ error: 'Each shot must be an object.' });
+        const mode = shot.mode || 'i2v';
+        if (!['t2v', 'i2v', 'flf2v', 'continuous'].includes(mode)) return res.status(400).json({ error: `Unknown shot mode: ${mode}` });
+      }
+      if (!(await store.packInstalled('ltx-2.5'))) return res.status(400).json({ error: 'Install the ltx-2.5 model pack first.' });
+      const needsZImage = shots.some((shot) => {
+        const mode = shot.mode || 'i2v';
+        return mode === 'i2v' || mode === 'flf2v' || (mode === 'continuous' && Boolean(shot.lastFramePrompt));
+      });
+      if (needsZImage && !(await store.packInstalled('z-image-turbo'))) return res.status(400).json({ error: 'Install the z-image-turbo model pack first.' });
+      const width = Number(req.body?.width || 1280);
+      const height = Number(req.body?.height || 704);
+      const job = startJob('sequence', `Generate sequence (${shots.length} shots)`, async () => runSequence({
+        supervisor, store, shots, width, height, lastFrameExtractor: options.lastFrameExtractor,
+        onStage: (event) => { job.stage = event.stage; job.message = event.message || ''; if (event.shotIndex !== undefined) job.shotIndex = event.shotIndex; },
       }));
       res.status(202).json({ job: publicJob(job) });
     } catch (error) {
