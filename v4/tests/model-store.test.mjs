@@ -194,6 +194,29 @@ test('size and checksum mismatches are rejected and corrupted partial data is di
   });
 });
 
+test('falls back to the Python downloader when Node fetch fails (Windows proxy/TLS)', async (t) => {
+  const temporary = await mkdtemp(path.join(root, 'diagnostics', 'v4-fallback-'));
+  t.after(() => rm(temporary, { recursive: true, force: true }));
+  const manifest = demoManifest('https://example.test', {
+    license: { id: 'MIT', url: 'https://example.test', requireAcceptance: false },
+  });
+  let fallbackCalls = 0;
+  const store = createModelStore({
+    dataRoot: temporary, manifest,
+    fetchImpl: async () => { throw new TypeError('fetch failed'); },
+    fallbackDownloader: async ({ part, onProgress }) => {
+      fallbackCalls += 1;
+      await mkdir(path.dirname(part), { recursive: true });
+      await writeFile(part, PAYLOAD);
+      onProgress?.(PAYLOAD.length);
+    },
+  });
+  const installed = await store.installPack('demo');
+  assert.equal(installed.installed, true);
+  assert.equal(fallbackCalls, 1);
+  assert.deepEqual(await readFile(store.fileTarget(manifestFile(store, 'demo'))), PAYLOAD);
+});
+
 test('dependent packs require their prerequisite pack first', async (t) => {
   const temporary = await mkdtemp(path.join(root, 'diagnostics', 'v4-deps-'));
   t.after(() => rm(temporary, { recursive: true, force: true }));

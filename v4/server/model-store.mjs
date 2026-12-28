@@ -62,7 +62,7 @@ function safeJoin(root, relativePath) {
  * All model files live under `<dataRoot>/v4/models/<relative path>`; licence acceptances live in
  * `<dataRoot>/v4/state.json`. Nothing here depends on ComfyUI, external services or user paths.
  */
-export function createModelStore({ dataRoot, manifest, fetchImpl = (...args) => fetch(...args) }) {
+export function createModelStore({ dataRoot, manifest, fetchImpl = (...args) => fetch(...args), fallbackDownloader = null }) {
   if (!dataRoot) throw new Error('createModelStore requires dataRoot.');
   if (!manifest) throw new Error('createModelStore requires a validated v4 manifest.');
   const v4Root = path.join(dataRoot, 'v4');
@@ -227,7 +227,35 @@ export function createModelStore({ dataRoot, manifest, fetchImpl = (...args) => 
       return { response, offset };
     };
 
-    let { response, offset } = await requestWithRange(existing);
+    let initial;
+    try {
+      initial = await requestWithRange(existing);
+    } catch (networkError) {
+      if (!fallbackDownloader) throw networkError;
+      // Node's fetch does not use the Windows proxy/certificate store; fall back to Python urllib.
+      try {
+        await fallbackDownloader({ url: file.url, part, existing, token, signal, onProgress: (totalReceived) => onProgress?.(Math.min(file.bytes, totalReceived)) });
+      } catch (fallbackError) {
+        if (fallbackError.code === 'GATED_REPOSITORY') throw describeGatedError(file, fallbackError.httpStatus || 401);
+        throw fallbackError;
+      }
+      const writtenByFallback = await stat(part);
+      if (writtenByFallback.size !== file.bytes) throw new Error(`Size mismatch for ${file.path}: expected ${file.bytes} bytes, downloaded ${writtenByFallback.size} bytes.`);
+      if (file.sha256) {
+        const digest = await sha256File(part);
+        if (digest !== file.sha256.toLowerCase()) {
+          await rm(part, { force: true });
+          throw new Error(`Checksum mismatch for ${file.path}: expected ${file.sha256}, received ${digest}. The partial download was discarded.`);
+        }
+      }
+      await rm(target, { force: true });
+      await rename(part, target);
+      const info = await stat(target);
+      await writeMarker(target, file, info);
+      return { skipped: false };
+    }
+
+    let { response, offset } = initial;
     if (response.status === 401 || response.status === 403) throw describeGatedError(file, response.status);
     if (response.status === 416 && existing > 0) {
       // The partial file cannot be resumed. Discard it and start once from the beginning.

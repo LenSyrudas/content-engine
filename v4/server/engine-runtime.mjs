@@ -37,9 +37,34 @@ function defaultRun(command, args, options = {}) {
   });
 }
 
+const PYTHON_DOWNLOAD_SCRIPT = `import os, sys, urllib.request
+url, target = sys.argv[1], sys.argv[2]
+part = target + ".part"
+request = urllib.request.Request(url, headers={"User-Agent": "ContentEngine-v4-Runtime/1.0"})
+with urllib.request.urlopen(request, timeout=120) as response, open(part, "wb") as handle:
+    total = int(response.headers.get("Content-Length") or 0)
+    received = 0
+    while True:
+        chunk = response.read(1024 * 1024)
+        if not chunk:
+            break
+        handle.write(chunk)
+        received += len(chunk)
+        print(f"PROGRESS {received} {total}", flush=True)
+if total and received != total:
+    raise SystemExit(f"size mismatch: {received} != {total}")
+os.replace(part, target)
+`;
+
 async function downloadFile(url, target, { fetchImpl, signal, onProgress }) {
   await mkdir(path.dirname(target), { recursive: true });
-  const response = await fetchImpl(url, { headers: { 'User-Agent': 'ContentEngine-v4-Runtime/1.0' }, signal, redirect: 'follow' });
+  let response;
+  try {
+    response = await fetchImpl(url, { headers: { 'User-Agent': 'ContentEngine-v4-Runtime/1.0' }, signal, redirect: 'follow' });
+  } catch (error) {
+    const cause = error?.cause ? `${error.cause.code || error.cause.name || ''} ${error.cause.message || ''}`.trim() : '';
+    throw new Error(`Network error downloading ${url}: ${error.message}${cause ? ` (${cause})` : ''}`);
+  }
   if (!response.ok || !response.body) throw new Error(`Download failed (HTTP ${response.status}): ${url}`);
   const total = Number(response.headers.get('content-length')) || 0;
   let received = 0;
@@ -66,7 +91,7 @@ export async function readComfyUiVersion(engineDir) {
   }
 }
 
-function resolvePythonPath(python) {
+export function resolvePythonPath(python) {
   const direct = path.resolve(python);
   if (existsSync(direct)) return direct;
   const result = process.platform === 'win32'
@@ -220,10 +245,42 @@ export function createEngineRuntime({
     if (force || currentVersion !== runtimeSpec.engine.version) {
       report(onProgress, 'engine', 86, `Preparing the bundled engine (${runtimeSpec.engine.version})…`);
       if (!existsSync(engineArchive)) {
-        await downloadFile(runtimeSpec.engine.url, engineArchive, {
-          fetchImpl, signal,
-          onProgress: (received, total) => report(onProgress, 'engine', 86 + (total ? (received / total) * 6 : 0), 'Downloading the bundled engine source…'),
-        });
+        const engineProgress = (received, total) => report(onProgress, 'engine', 86 + (total ? (received / total) * 6 : 0), 'Downloading the bundled engine source…');
+        const candidates = [...new Set([runtimeSpec.engine.url, ...(runtimeSpec.engine.urls || [])])];
+        if (runtimeSpec.engine.url.includes('codeload.github.com')) {
+          candidates.push(runtimeSpec.engine.url.replace('codeload.github.com', 'github.com').replace('/zip/refs/tags/', '/archive/refs/tags/'));
+        }
+        let nodeError = null;
+        for (const url of candidates) {
+          for (let attempt = 1; attempt <= 2 && !existsSync(engineArchive); attempt += 1) {
+            try {
+              await downloadFile(url, engineArchive, { fetchImpl, signal, onProgress: engineProgress });
+              nodeError = null;
+            } catch (error) {
+              nodeError = error;
+              if (signal?.aborted) throw error;
+            }
+          }
+          if (existsSync(engineArchive)) break;
+        }
+        if (!existsSync(engineArchive)) {
+          // Node's fetch does not use the Windows proxy/certificate store; Python's urllib does.
+          report(onProgress, 'engine', 88, 'Retrying engine download through Python (system proxy and certificates)…');
+          const script = path.join(cacheDir, 'python-download.py');
+          await writeFile(script, PYTHON_DOWNLOAD_SCRIPT);
+          await rm(`${engineArchive}.part`, { force: true });
+          const result = await runImpl(envPython, [script, runtimeSpec.engine.url, engineArchive], {
+            signal,
+            onOutput: (chunk) => {
+              const match = /PROGRESS (\d+) (\d+)/.exec(String(chunk));
+              if (match) engineProgress(Number(match[1]), Number(match[2]));
+            },
+          });
+          if (result?.code !== 0 || !existsSync(engineArchive)) {
+            const pythonError = String(result?.stderr || result?.stdout || '').trim().slice(-500);
+            throw new Error(`Engine download failed. Node fetch: ${nodeError?.message || 'failed'}. Python fallback: ${pythonError || `exit ${result?.code}`}`);
+          }
+        }
       }
       const extractDir = path.join(engineRoot, 'engine-extract');
       await rm(extractDir, { recursive: true, force: true });

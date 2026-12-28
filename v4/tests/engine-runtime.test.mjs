@@ -76,3 +76,38 @@ test('ROCm engine runtime installs the isolated env, wheels, requirements and pi
   await assert.rejects(runtime.ensureReady(), /ROCm PyTorch could not use the GPU.*HIP error/s);
   assert.equal((await runtime.state()).verified, false);
 });
+
+test('engine archive falls back to the Python downloader when Node fetch fails', async (t) => {
+  const temporary = await mkdtemp(path.join(root, 'diagnostics', 'v4-runtime-fetchfail-'));
+  t.after(() => rm(temporary, { recursive: true, force: true }));
+  const basePythonDir = path.join(temporary, 'base-python');
+  await mkdir(basePythonDir, { recursive: true });
+  await writeFile(path.join(basePythonDir, 'python.exe'), 'fake-python');
+  const manifest = await loadV4Manifest();
+  let pythonFallbackUsed = false;
+  const runImpl = async (_command, args) => {
+    if (args[0] === '-m' && args[1] === 'pip' && args[2] === '--version') return { code: 0, stdout: 'pip 25', stderr: '' };
+    if (args[0] === '-m' && args[1] === 'pip' && args[2] === 'install') return { code: 0, stdout: '', stderr: '' };
+    if (args[0] === '-c') return { code: 0, stdout: '2.9.1+rocm7.2.1 True AMD Radeon RX 9070 XT', stderr: '' };
+    if (args[0].endsWith('python-download.py')) {
+      pythonFallbackUsed = true;
+      await writeFile(args[2], 'PK fake zip');
+      return { code: 0, stdout: 'PROGRESS 10 10\n', stderr: '' };
+    }
+    if (args[0] === '-m' && args[1] === 'zipfile') {
+      const extractDir = args[args.length - 1];
+      const inner = path.join(extractDir, 'ComfyUI-0.48.2');
+      await mkdir(inner, { recursive: true });
+      await writeFile(path.join(inner, 'main.py'), '# fake engine\n');
+      await writeFile(path.join(inner, 'comfyui_version.py'), '__version__ = "0.48.2"\n');
+      return { code: 0, stdout: '', stderr: '' };
+    }
+    throw new Error(`Unexpected command: ${args.join(' ')}`);
+  };
+  const fetchImpl = async () => { throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'UND_ERR_CONNECT_TIMEOUT' } }); };
+  const runtime = createEngineRuntime({ dataRoot: temporary, manifest, python: path.join(basePythonDir, 'python.exe'), fetchImpl, runImpl });
+  const installed = await runtime.install();
+  assert.equal(pythonFallbackUsed, true);
+  assert.equal(installed.installed, true);
+  assert.equal(installed.verified, true);
+});

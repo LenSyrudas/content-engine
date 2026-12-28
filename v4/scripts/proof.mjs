@@ -11,7 +11,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createEngineRuntime } from '../server/engine-runtime.mjs';
 import { createEngineSupervisor } from '../server/engine-supervisor.mjs';
-import { createModelStore } from '../server/model-store.mjs';
+import { createModelStore, loadV4Manifest } from '../server/model-store.mjs';
+import { createPythonDownloader } from '../server/python-download.mjs';
 import { renderLtx25T2v, renderZImageTurbo } from '../server/workflows.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -102,9 +103,8 @@ try {
   if (!python.path) throw new Error(`Python 3.12 (64-bit) was not found. Install Python 3.12 x64 from python.org (tick "Add python.exe to PATH") or pass --python "C:\\Path\\To\\Python312\\python.exe". Tried: ${python.tried.join(' | ')}`);
   if (process.platform !== 'win32') throw new Error('The v4 ROCm runtime target is Windows 11 x64.');
 
-  const { loadV4Manifest } = await import('../server/model-store.mjs');
   const manifest = await loadV4Manifest(path.join(ROOT, 'v4', 'models.json'));
-  const store = createModelStore({ dataRoot, manifest });
+  const store = createModelStore({ dataRoot, manifest, fallbackDownloader: createPythonDownloader({ python: python.path }) });
   const runtime = createEngineRuntime({ dataRoot, manifest, python: python.path, requirementsPath: path.join(ROOT, 'v4', 'engine', 'requirements.txt') });
   const supervisor = createEngineSupervisor({ dataRoot, runtime });
   const keyframePrompt = option('keyframe-prompt', 'Photorealistic cinematic film still of a lighthouse on a stormy coast at dusk, rain, dramatic natural light, 35mm, detailed skin and texture');

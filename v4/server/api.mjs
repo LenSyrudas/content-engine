@@ -1,7 +1,8 @@
 import path from 'node:path';
-import { createEngineRuntime } from './engine-runtime.mjs';
+import { createEngineRuntime, resolvePythonPath } from './engine-runtime.mjs';
 import { createEngineSupervisor } from './engine-supervisor.mjs';
 import { createModelStore, loadV4Manifest } from './model-store.mjs';
+import { createPythonDownloader } from './python-download.mjs';
 import { renderLtx25T2v, renderZImageTurbo } from './workflows.mjs';
 
 /**
@@ -11,7 +12,10 @@ import { renderLtx25T2v, renderZImageTurbo } from './workflows.mjs';
 export async function registerV4Routes(app, options) {
   const { dataRoot, engineRoot, python } = options;
   const manifest = options.manifest || await loadV4Manifest(options.manifestPath);
-  const store = options.store || createModelStore({ dataRoot, manifest });
+  const store = options.store || createModelStore({
+    dataRoot, manifest,
+    fallbackDownloader: options.fallbackDownloader || createPythonDownloader({ python: resolvePythonPath(python) }),
+  });
   const runtime = options.runtime || createEngineRuntime({
     dataRoot, manifest, python,
     requirementsPath: options.requirementsPath || path.join(engineRoot, 'v4', 'engine', 'requirements.txt'),
