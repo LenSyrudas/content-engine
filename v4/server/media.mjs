@@ -8,16 +8,29 @@ const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(MODULE_DIR, '..', '..');
 const SCRIPT_DIR = path.resolve(MODULE_DIR, '..', 'engine');
 
-export function findFfmpeg({ roots = [process.env.CONTENT_ENGINE_ENGINE_ROOT, REPO_ROOT].filter(Boolean) } = {}) {
+function ffmpegFromBinaries(binaries) {
+  if (!existsSync(binaries)) return null;
+  try {
+    const match = readdirSync(binaries).find((name) => /^ffmpeg.*(\.exe)?$/i.test(name) && !/\.dll$/i.test(name));
+    return match ? path.join(binaries, match) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function findFfmpeg({ roots = [process.env.CONTENT_ENGINE_ENGINE_ROOT, REPO_ROOT].filter(Boolean), python = null } = {}) {
   const configured = process.env.CONTENT_ENGINE_FFMPEG;
   if (configured && existsSync(configured)) return configured;
+  const candidates = [];
+  // imageio-ffmpeg bundled in the v4 engine env (Lib/site-packages/imageio_ffmpeg/binaries).
+  if (python) candidates.push(path.join(path.dirname(python), 'Lib', 'site-packages', 'imageio_ffmpeg', 'binaries'));
   for (const root of roots) {
-    const binaries = path.join(root, '.deps', 'imageio_ffmpeg', 'binaries');
-    if (!existsSync(binaries)) continue;
-    try {
-      const match = readdirSync(binaries).find((name) => /^ffmpeg.*\.exe$/i.test(name));
-      if (match) return path.join(binaries, match);
-    } catch { /* try next root */ }
+    candidates.push(path.join(root, '.deps', 'imageio_ffmpeg', 'binaries'));
+    candidates.push(path.join(root, 'Lib', 'site-packages', 'imageio_ffmpeg', 'binaries'));
+  }
+  for (const binaries of candidates) {
+    const found = ffmpegFromBinaries(binaries);
+    if (found) return found;
   }
   const finder = process.platform === 'win32' ? ['where', ['ffmpeg']] : ['which', ['ffmpeg']];
   const result = spawnSync(finder[0], finder[1], { encoding: 'utf8', windowsHide: true });

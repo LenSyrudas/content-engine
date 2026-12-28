@@ -53,7 +53,14 @@ test('v4 API exposes model store, licence/install jobs, runtime install and gene
   const app = express();
   app.use(express.json());
   const lastFrameExtractor = async (_videoPath, outputPath) => { await mkdir(path.dirname(outputPath), { recursive: true }); const { writeFile } = await import('node:fs/promises'); await writeFile(outputPath, 'LAST'); return outputPath; };
-  await registerV4Routes(app, { dataRoot: temporary, engineRoot: root, python: 'python', manifest: { schema: 1, runtime: { id: 'test' }, packs: {} }, store, runtime, supervisor, lastFrameExtractor });
+  const filmCalls = [];
+  const fakeRunFilm = async ({ projectId, spec, projectStore, onStage, options }) => {
+    filmCalls.push({ projectId, spec: spec || null, options });
+    onStage?.({ stage: 'shots', message: 'fake film', shotIndex: 0 });
+    const project = projectId ? await projectStore.getProject(projectId) : await projectStore.createProject(spec);
+    return { ...project, status: 'done' };
+  };
+  await registerV4Routes(app, { dataRoot: temporary, engineRoot: root, python: 'python', manifest: { schema: 1, runtime: { id: 'test' }, packs: {} }, store, runtime, supervisor, lastFrameExtractor, runFilm: fakeRunFilm });
   const server = await new Promise((resolve) => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
   t.after(() => new Promise((resolve) => server.close(resolve)));
   const base = `http://127.0.0.1:${server.address().port}`;
@@ -130,6 +137,43 @@ test('v4 API exposes model store, licence/install jobs, runtime install and gene
   assert.equal(sequenceJob.result.shots[1].promptId, 'i2v-1');
   assert.equal((await postJson('/api/v4/generate/sequence', { shots: [] })).status, 400);
   assert.equal((await postJson('/api/v4/generate/sequence', { shots: [{ mode: 'bogus', prompt: 'x' }] })).status, 400);
+
+  const planned = await postJson('/api/v4/story/plan', { brief: 'A lighthouse stands on a stormy coast. The keeper climbs the stairs. He opens the lantern room door.', targetSeconds: 15, secondsPerShot: 5, aspectRatio: '9:16' });
+  assert.equal(planned.status, 200);
+  assert.equal(planned.body.spec.planner, 'deterministic');
+  assert.equal(planned.body.spec.shots.length, 3);
+  assert.deepEqual(planned.body.spec.shots.map((shot) => shot.mode), ['i2v', 'continuous', 'i2v']);
+  assert.deepEqual([planned.body.spec.shots[0].width, planned.body.spec.shots[0].height], [704, 1280]);
+  assert.equal((await postJson('/api/v4/story/plan', { brief: '' })).status, 400);
+
+  const created = await postJson('/api/v4/projects', { brief: 'A climber crosses a snow ridge at sunrise.', title: 'API Film', targetSeconds: 10, secondsPerShot: 5 });
+  assert.equal(created.status, 201);
+  const projectId = created.body.project.id;
+  assert.match(projectId, /^api-film-[a-f0-9]{8}$/);
+  assert.equal(created.body.project.spec.shots.length, 2);
+  const listed = await getJson('/api/v4/projects');
+  assert.equal(listed.body.projects.some((project) => project.id === projectId), true);
+  assert.equal((await getJson(`/api/v4/projects/${projectId}`)).body.project.id, projectId);
+  assert.equal((await getJson('/api/v4/projects/missing-project')).status, 404);
+
+  assert.equal((await postJson('/api/v4/film', {})).status, 400);
+  const film = await postJson('/api/v4/film', { brief: 'A lighthouse keeper opens the lantern room door.', title: 'Film Job', shotCount: 1, secondsPerShot: 4, options: { loudness: 'film' } });
+  assert.equal(film.status, 202);
+  const filmJob = await waitJob(film.body.job.id);
+  assert.equal(filmJob.status, 'done', JSON.stringify(filmJob));
+  assert.equal(filmJob.result.status, 'done');
+  assert.equal(filmJob.result.spec.shots.length, 1);
+  assert.equal(filmJob.result.id.startsWith('film-job-'), true);
+  assert.equal(filmCalls[0].options.loudness, 'film');
+  const filmById = await postJson('/api/v4/film', { projectId });
+  assert.equal(filmById.status, 202);
+  const filmByIdJob = await waitJob(filmById.body.job.id);
+  assert.equal(filmByIdJob.status, 'done');
+  assert.equal(filmByIdJob.result.id, projectId);
+  assert.equal(filmCalls[1].projectId, projectId);
+  const removed = await getJson(`/api/v4/projects/${projectId}`, { method: 'DELETE' });
+  assert.equal(removed.body.removed, true);
+  assert.equal((await getJson(`/api/v4/projects/${projectId}`)).status, 404);
 
   const stopped = await postJson('/api/v4/engine/stop');
   assert.equal(stopped.body.engine.running, false);

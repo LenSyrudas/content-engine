@@ -1,7 +1,7 @@
 # Content Engine v4 — Local Realism Film Studio
 
-Status: **Phase 1 verified on hardware (RX 9070 XT, ROCm 7.2.1) — Phase 2 started.**
-The v4 hidden engine installed on the AMD machine, verified ROCm, downloaded Z-Image-Turbo + LTX-2.5, and generated a 1024×576 Z-Image keyframe plus a 5 s 1280×704 LTX-2.5 clip with native audio (`PHASE 1 PROOF PASSED`). The v3/3.9.x app stays runnable in parallel until the v4 UI rewrite is complete.
+Status: **Phase 1 verified on hardware (RX 9070 XT, ROCm 7.2.1) — Phase 2 pipeline implemented, awaiting on-hardware film proof.**
+The v4 hidden engine installed on the AMD machine, verified ROCm, downloaded Z-Image-Turbo + LTX-2.5, and generated a 1024×576 Z-Image keyframe plus a 5 s 1280×704 LTX-2.5 clip with native audio (`PHASE 1 PROOF PASSED`). Phase 2 (shot continuity, story planner, ACE-Step score, Kokoro narration, editorial assembly, web/ProRes delivery) is implemented and covered by Node tests with a fake engine + real FFmpeg; the on-hardware film proof (`v4/scripts/film.mjs`) has not been run yet. The v3/3.9.x app stays runnable in parallel until the v4 UI rewrite is complete.
 
 ## Goal
 
@@ -93,7 +93,7 @@ rerolling the take; Dub-It re-voices without touching picture.
 |---|---|---|
 | 0 | Decision record, `v4/models.json` manifest, model store + tests | **Done** |
 | 1 | Runtime installer (ROCm env + hidden engine + requirements lock), engine supervisor, native API workflow templates (Z-Image-Turbo, LTX-2.5 T2V with audio), v4 API routes, proof CLI; one real shot on the RX 9070 XT | **Done — verified on RX 9070 XT hardware** |
-| 2 | Film pipeline: Milestone 2.1 shot continuity (I2V/FLF2V/continuous shot modes, multi-take, FFmpeg/PyAV final-frame extraction, `runSequence`, `/api/v4/generate/sequence`, proof `--sequence`), shot list schema, DFR refine pack, Retake, ACE-Step, Kokoro/Qwen3-TTS, editorial assembly and mastering | **In progress** (2.1 implemented and unit-tested; awaiting on-hardware run); rest planned |
+| 2 | Film pipeline: shot continuity (I2V/FLF2V/continuous, multi-take, final-frame extraction), shot-list schema + deterministic planner (LLM hook), project store, ACE-Step 1.5 score graph, Kokoro-82M narration worker, audio mix (ducking + EBU R128), editorial assembly (24 fps clean cuts), web MP4 + ProRes 422 HQ masters + captions + SHA-256 manifest, `/api/v4/film`, `film.mjs` CLI | **Implemented + tested with fake engine/real FFmpeg; awaiting on-hardware film proof.** DFR refine pack, Retake, Qwen3-TTS and the llama.cpp Qwen3.8 planner remain planned |
 | 3 | UI rewire: single Models page (install/size/licence/status), remove ComfyUI/provider/folder/endpoint/workflow UI and v3 ComfyUI server modules | Planned |
 | 4 | Packaging (installer bundles engine/runtime, downloads models on consent), low-VRAM fallback, optional CUDA build | Planned |
 
@@ -106,12 +106,31 @@ rerolling the take; Dub-It re-voices without touching picture.
 - `v4/server/scene.mjs` — shot engine: `runShot` (modes `t2v`, `i2v`, `flf2v`, `continuous`; up to 3 takes with alternate seeds; imports first/last keyframes into the engine input folder; extracts each take's final frame via `v4/server/media.mjs`), `runKeyframeToShot` (Z-Image keyframe → LTX-2.5 I2V with native audio) and `runSequence` (chains shots through the previous shot's final frame; a `continuous` shot uses FLF2V when `lastFramePrompt` is given, otherwise I2V). Exposed as `POST /api/v4/generate/scene` and `POST /api/v4/generate/sequence`.
 - `v4/server/media.mjs` + `v4/engine/extract_last_frame.py` — final-frame extraction: uses FFmpeg when found (`.deps/imageio_ffmpeg`, `CONTENT_ENGINE_FFMPEG`, or PATH), otherwise falls back to the bundled engine Python (PyAV + Pillow) so continuity works on a clean Windows install.
 - On-hardware notes: the v4 engine/runtime lives in a space-free path (`%LOCALAPPDATA%\\ContentEngineV4` by default) because ROCm's `offload-arch.exe` fails on paths with spaces; Node `fetch` network failures fall back to Python `urllib` (Windows proxy/cert store) for both engine and model downloads.
-- `v4/scripts/proof.mjs` — on-machine proof for the RX 9070 XT:
+- `v4/scripts/proof.mjs` — on-machine proof for the RX 9070 XT (`--sequence` runs the 2-shot Phase 2.1 continuity chain):
   ```
   set HF_TOKEN=hf_...   # after accepting the LTX-2.5 licence on HuggingFace
   node v4/scripts/proof.mjs --install-runtime --install-models --accept-license
+  node v4/scripts/proof.mjs --sequence
   ```
-- Tests: `npm run test:v4` (model store, runtime installer logic, supervisor with a fake engine, workflow templates/rendering, API routes).
+
+## Phase 2 status (implemented)
+
+- `v4/server/story.mjs` — FilmSpec validation (aspect ratios aligned to 64 px, 1–15 s shots on the 8n+1 grid, modes `t2v`/`i2v`/`flf2v`/`continuous`), prompt composition (visible action + cast + audio direction), deterministic brief → shot-list planner (mixed cuts/continuous, dialogue extraction, moods), and an `llm` hook that accepts a local planner response and falls back deterministically.
+- `v4/server/project.mjs` — production project store under `<dataRoot>/v4/projects/<id>/` (`project.json`, `shots/`, `renders/`, `audio/`, `delivery/`).
+- `v4/engine/workflows/ace-step-1.5.json` — native ACE-Step 1.5 Turbo score graph (ComfyUI split repack: `acestep_v1.5_turbo.safetensors`, `qwen_0.6b_ace15` + `qwen_1.7b_ace15`, `ace_1.5_vae`; `TextEncodeAceStepAudio1.5` → `EmptyAceStep1.5LatentAudio` → `ModelSamplingAuraFlow` → 8-step `KSampler` → `VAEDecodeAudio` → FLAC). Rendered by `renderAceStepScore`.
+- `v4/engine/kokoro_speak.py` + `v4/server/narration.mjs` — Kokoro-82M ONNX worker in the bundled engine Python (13 voice aliases, batch segments over stdin JSON, 48 kHz pipeline-ready WAVs).
+- `v4/server/audio-mix.mjs` — speech fitting (atempo ≤ 2×, word-boundary trimming), narration track on the shot grid, score/narration/native-shot-audio mix with sidechain ducking, EBU R128 loudness targets (web −14, film −16, broadcast −23 LUFS) and true-peak/LUFS measurement.
+- `v4/server/assembly.mjs` — shot trims + 24 fps clean-cut concat (picture master + native-audio stem), SRT/VTT/ASS captions from the audible narration, H.264 web MP4, ProRes 422 HQ MOV master (PCM 24-bit), poster, delivery manifest and SHA-256 sums.
+- `v4/server/film.mjs` — `runFilm` orchestrates a whole project: shots → ACE-Step score → Kokoro narration → assembly → mix → delivery; saves progress into `project.json`.
+- API: `POST /api/v4/story/plan`, `GET/POST /api/v4/projects`, `GET/DELETE /api/v4/projects/:id`, `POST /api/v4/film`.
+- `v4/scripts/film.mjs` — one-command Phase 2 proof:
+  ```
+  node v4\scripts\film.mjs --check
+  node v4\scripts\film.mjs --install-runtime --install-models --accept-license
+  node v4\scripts\film.mjs --brief "A lighthouse keeper opens the lantern room door at dusk." --seconds 20
+  ```
+- Model manifest updates: `ace-step-1.5` now pins the ComfyUI split repack (4 files, ~9.5 GB, SHA-256 pinned); new optional `kokoro-82m` pack (~0.35 GB). Engine requirements add `kokoro-onnx`, `soundfile` and `imageio-ffmpeg` (bundled FFmpeg for mixing/assembly/delivery); the runtime records a requirements hash (`requirementsHash`) and installs changed requirements into an existing environment without redoing the ROCm wheels.
+- Tests: `npm run test:v4` (model store, runtime installer logic incl. incremental requirements, supervisor with a fake engine, workflow templates/rendering for Z-Image / LTX-2.5 T2V-I2V-FLF2V / ACE-Step, scene & sequence chaining, story planner, project store, narration worker protocol, real-FFmpeg audio mix + editorial delivery, full `runFilm` integration with fake engine, API routes).
 
 ## Tests
 

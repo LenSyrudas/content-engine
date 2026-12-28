@@ -28,3 +28,8 @@ comfy-kitchen==0.2.43
 requests
 simpleeval>=1.0.0
 blake3
+# Local narration worker (Kokoro-82M ONNX, CPU inference).
+kokoro-onnx==0.6.1
+soundfile==0.13.1
+# Bundled FFmpeg binary for editorial assembly, audio mixing and ProRes delivery (no system FFmpeg needed).
+imageio-ffmpeg==0.8.2

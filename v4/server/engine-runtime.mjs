@@ -1,4 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { createWriteStream, existsSync } from 'node:fs';
 import { cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -137,12 +138,22 @@ export function createEngineRuntime({
     onProgress?.({ stage, percent: Math.max(0, Math.min(100, Math.round(percent))), message });
   }
 
+  async function requirementsDigest() {
+    try {
+      return createHash('sha256').update(await readFile(requirementsFile)).digest('hex');
+    } catch {
+      return null;
+    }
+  }
+
   async function state() {
     const envReady = existsSync(envPython);
     const engineReady = existsSync(path.join(engineDir, 'main.py'));
     const engineVersion = engineReady ? await readComfyUiVersion(engineDir) : null;
     const marker = await readMarker(markerPath);
     const reuse = Boolean(marker && marker.runtimeId === runtimeSpec.id);
+    const digest = await requirementsDigest();
+    const requirementsInstalled = Boolean(reuse && marker.requirementsInstalled && digest && marker.requirementsHash === digest);
     return {
       runtimeId: runtimeSpec.id,
       envDir,
@@ -154,8 +165,9 @@ export function createEngineRuntime({
       engineVersion,
       expectedEngineVersion: runtimeSpec.engine.version,
       wheelsInstalled: Boolean(reuse && marker.wheelsInstalled),
-      requirementsInstalled: Boolean(reuse && marker.requirementsInstalled),
-      installed: envReady && engineReady && engineVersion === runtimeSpec.engine.version && Boolean(reuse && marker.wheelsInstalled && marker.requirementsInstalled),
+      requirementsInstalled,
+      requirementsChanged: Boolean(reuse && marker.requirementsInstalled && digest && marker.requirementsHash !== digest),
+      installed: envReady && engineReady && engineVersion === runtimeSpec.engine.version && Boolean(reuse && marker.wheelsInstalled && requirementsInstalled),
       verified: Boolean(reuse && marker.verified),
       verification: reuse ? marker.verification || null : null,
     };
@@ -188,7 +200,13 @@ export function createEngineRuntime({
   }
 
   async function ensureReady() {
-    const current = await state();
+    let current = await state();
+    if (!current.installed && current.requirementsChanged) {
+      // A newer build added pinned engine dependencies (e.g. the narration worker): install just
+      // those requirements into the existing environment instead of redoing the ROCm wheels.
+      await install();
+      current = await state();
+    }
     if (!current.installed) throw new Error('The v4 ROCm engine runtime is not installed. Install it from the Models page (bundled engine setup) first.');
     const verification = await verify();
     if (!verification.verified) {
@@ -204,6 +222,7 @@ export function createEngineRuntime({
     await mkdir(cacheDir, { recursive: true });
     let marker = (await readMarker(markerPath)) || {};
     if (marker.runtimeId !== runtimeSpec.id) marker = { runtimeId: runtimeSpec.id };
+    const digest = await requirementsDigest();
 
     // 1. Isolated Python 3.12 runtime copied from the bundled interpreter.
     if (!existsSync(envPython)) {
@@ -235,11 +254,12 @@ export function createEngineRuntime({
     }
 
     // 4. Pinned engine Python dependencies (from ComfyUI 0.48.2, torch excluded).
-    if (force || !marker.requirementsInstalled) {
+    if (force || !marker.requirementsInstalled || marker.requirementsHash !== digest) {
       report(onProgress, 'requirements', 62, 'Installing pinned engine dependencies…');
       if (!existsSync(requirementsFile)) throw new Error(`Engine requirements file not found: ${requirementsFile}`);
       await run(envPython, ['-m', 'pip', 'install', '--disable-pip-version-check', '--no-cache-dir', '-r', requirementsFile], { label: 'Engine requirements install', signal });
       marker.requirementsInstalled = true;
+      marker.requirementsHash = digest;
       await writeFile(markerPath, JSON.stringify(marker, null, 2));
     }
 
@@ -310,7 +330,7 @@ export function createEngineRuntime({
     // 6. ROCm GPU verification.
     report(onProgress, 'verify', 96, 'Verifying the ROCm GPU runtime…');
     const verification = await verify();
-    marker = { ...((await readMarker(markerPath)) || {}), runtimeId: runtimeSpec.id, engineVersion: runtimeSpec.engine.version, wheelsInstalled: true, requirementsInstalled: true, installedAt: new Date().toISOString(), verified: verification.verified, verification };
+    marker = { ...((await readMarker(markerPath)) || {}), runtimeId: runtimeSpec.id, engineVersion: runtimeSpec.engine.version, wheelsInstalled: true, requirementsInstalled: true, requirementsHash: digest, installedAt: new Date().toISOString(), verified: verification.verified, verification };
     await writeFile(markerPath, JSON.stringify(marker, null, 2));
     report(onProgress, 'done', 100, verification.verified ? 'ROCm engine runtime is installed and verified.' : 'Engine runtime installed, but ROCm GPU verification failed.');
     return state();

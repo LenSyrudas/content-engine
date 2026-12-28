@@ -2,8 +2,11 @@ import path from 'node:path';
 import { createEngineRuntime, resolvePythonPath } from './engine-runtime.mjs';
 import { createEngineSupervisor } from './engine-supervisor.mjs';
 import { createModelStore, loadV4Manifest } from './model-store.mjs';
+import { runFilm } from './film.mjs';
+import { createProjectStore } from './project.mjs';
 import { createPythonDownloader } from './python-download.mjs';
 import { runKeyframeToShot, runSequence } from './scene.mjs';
+import { planFilm } from './story.mjs';
 import { renderLtx25T2v, renderZImageTurbo } from './workflows.mjs';
 
 /**
@@ -22,6 +25,8 @@ export async function registerV4Routes(app, options) {
     requirementsPath: options.requirementsPath || path.join(engineRoot, 'v4', 'engine', 'requirements.txt'),
   });
   const supervisor = options.supervisor || createEngineSupervisor({ dataRoot, runtime });
+  const projects = options.projectStore || createProjectStore({ dataRoot });
+  const runFilmImpl = options.runFilm || runFilm;
 
   const jobs = new Map();
   let jobCounter = 0;
@@ -269,5 +274,76 @@ export async function registerV4Routes(app, options) {
     }
   });
 
-  return { store, runtime, supervisor, jobs };
+  // Story planner: brief → validated FilmSpec (deterministic local planner; LLM hook optional).
+  app.post('/api/v4/story/plan', async (req, res) => {
+    try {
+      const body = req.body || {};
+      const planned = await planFilm({
+        brief: String(body.brief || ''),
+        title: body.title, style: body.style, aspectRatio: body.aspectRatio, targetSeconds: body.targetSeconds,
+        secondsPerShot: body.secondsPerShot, seed: body.seed, takes: body.takes, shotCount: body.shotCount,
+        characters: body.characters, locations: body.locations,
+      });
+      res.json({ spec: planned });
+    } catch (error) {
+      res.status(400).json({ error: error.message });
+    }
+  });
+
+  app.get('/api/v4/projects', async (_req, res) => {
+    try { res.json({ projects: await projects.listProjects() }); }
+    catch (error) { res.status(500).json({ error: error.message }); }
+  });
+
+  // Create a project from an explicit FilmSpec or a brief (planned deterministically).
+  app.post('/api/v4/projects', async (req, res) => {
+    try {
+      const body = req.body || {};
+      const spec = body.spec || await planFilm({
+        brief: String(body.brief || ''), title: body.title, style: body.style, aspectRatio: body.aspectRatio,
+        targetSeconds: body.targetSeconds, secondsPerShot: body.secondsPerShot, seed: body.seed, takes: body.takes,
+        shotCount: body.shotCount, characters: body.characters, locations: body.locations,
+      });
+      const project = await projects.createProject(spec, { id: body.id || null });
+      res.status(201).json({ project });
+    } catch (error) {
+      res.status(400).json({ error: error.message });
+    }
+  });
+
+  app.get('/api/v4/projects/:id', async (req, res) => {
+    try { res.json({ project: await projects.getProject(req.params.id) }); }
+    catch (error) { res.status(error.message.includes('was not found') ? 404 : 400).json({ error: error.message }); }
+  });
+
+  app.delete('/api/v4/projects/:id', async (req, res) => {
+    try { await projects.getProject(req.params.id); await projects.removeProject(req.params.id); res.json({ removed: true, id: req.params.id }); }
+    catch (error) { res.status(error.message.includes('was not found') ? 404 : 400).json({ error: error.message }); }
+  });
+
+  // Full Phase 2 film pipeline: brief/spec/project → shots, score, narration, mix, web + ProRes masters.
+  app.post('/api/v4/film', async (req, res) => {
+    try {
+      const body = req.body || {};
+      if (!body.projectId && !body.spec && !String(body.brief || '').trim()) return res.status(400).json({ error: 'Provide a brief, a spec, or an existing projectId.' });
+      if (body.projectId) await projects.getProject(String(body.projectId));
+      if (!(await store.packInstalled('ltx-2.5'))) return res.status(400).json({ error: 'Install the ltx-2.5 model pack first.' });
+      const spec = body.spec || (body.projectId ? null : await planFilm({
+        brief: String(body.brief || ''), title: body.title, style: body.style, aspectRatio: body.aspectRatio,
+        targetSeconds: body.targetSeconds, secondsPerShot: body.secondsPerShot, seed: body.seed, takes: body.takes,
+        shotCount: body.shotCount, characters: body.characters, locations: body.locations,
+      }));
+      const job = startJob('film', 'Generate film (shots → score → narration → mix → delivery)', async () => runFilmImpl({
+        supervisor, store, dataRoot, projectStore: projects,
+        projectId: body.projectId ? String(body.projectId) : null, spec, options: body.options || {},
+        lastFrameExtractor: options.lastFrameExtractor, synthesizeNarrationImpl: options.synthesizeNarrationImpl,
+        onStage: (event) => { job.stage = event.stage; job.message = event.message || ''; job.percent = event.percent ?? job.percent; if (event.shotIndex !== undefined) job.shotIndex = event.shotIndex; },
+      }));
+      res.status(202).json({ job: publicJob(job) });
+    } catch (error) {
+      res.status(400).json({ error: error.message });
+    }
+  });
+
+  return { store, runtime, supervisor, jobs, projects };
 }

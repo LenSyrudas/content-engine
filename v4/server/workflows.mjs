@@ -122,6 +122,28 @@ export async function renderLtx25Flf2v({
   };
 }
 
+export async function renderAceStepScore({
+  tags, lyrics = '', seconds = 20, seed = 42, bpm = 100, timesignature = '4', language = 'en',
+  keyscale = 'C major', filenamePrefix = 'v4/score-ace-step',
+}) {
+  if (!String(tags || '').trim()) throw new Error('Music tags are required for ACE-Step 1.5.');
+  if (!Number.isFinite(seconds) || seconds < 5 || seconds > 300) throw new Error('ACE-Step 1.5 score length must be between 5 and 300 seconds.');
+  const signature = String(timesignature);
+  if (!['2', '3', '4', '6'].includes(signature)) throw new Error(`ACE-Step 1.5 timesignature must be one of 2, 3, 4, 6 (got ${signature}).`);
+  const bpmValue = Math.min(300, Math.max(10, Math.round(Number(bpm) || 100)));
+  const template = await loadWorkflowTemplate('ace-step-1.5');
+  return {
+    graph: substituteWorkflow(template, {
+      tags: String(tags), lyrics: String(lyrics || ''), seconds: Math.round(Number(seconds) * 100) / 100,
+      seed: Math.trunc(seed), bpm: bpmValue, timesignature: signature, language: String(language || 'en'),
+      keyscale: String(keyscale || 'C major'), filename_prefix: filenamePrefix,
+    }),
+    outputNodeId: '10',
+    seconds: Math.round(Number(seconds) * 100) / 100,
+    bpm: bpmValue,
+  };
+}
+
 export function workflowLinks(graph) {
   const links = [];
   for (const [id, node] of Object.entries(graph || {})) {

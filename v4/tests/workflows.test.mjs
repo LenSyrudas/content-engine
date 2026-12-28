@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { loadWorkflowTemplate, ltxFramesForSeconds, renderLtx25Flf2v, renderLtx25I2v, renderLtx25T2v, renderZImageTurbo, workflowLinks } from '../server/workflows.mjs';
+import { loadWorkflowTemplate, ltxFramesForSeconds, renderAceStepScore, renderLtx25Flf2v, renderLtx25I2v, renderLtx25T2v, renderZImageTurbo, workflowLinks } from '../server/workflows.mjs';
 
 test('v4 workflow templates are valid API graphs with every link pointing at a real node', async () => {
-  for (const name of ['z-image-turbo', 'ltx-2.5-t2v', 'ltx-2.5-i2v', 'ltx-2.5-flf2v']) {
+  for (const name of ['z-image-turbo', 'ltx-2.5-t2v', 'ltx-2.5-i2v', 'ltx-2.5-flf2v', 'ace-step-1.5']) {
     const graph = await loadWorkflowTemplate(name);
     const ids = new Set(Object.keys(graph));
     assert.ok(ids.size > 5, `${name} should contain a full graph`);
@@ -124,4 +124,29 @@ test('LTX-2.5 FLF2V renders the single-stage double-guide graph', async () => {
   assert.deepEqual(rendered.graph['22'].inputs.samples, ['21', 2]);
   assert.equal(rendered.graph['25'].class_type, 'SaveVideo');
   await assert.rejects(renderLtx25Flf2v({ prompt: 'x', firstImageName: 'a.png' }), /First and last input image/i);
+});
+
+test('ACE-Step 1.5 renders the native instrumental score graph', async () => {
+  const rendered = await renderAceStepScore({ tags: 'minimal atmospheric score, low strings, soft piano, 80 bpm', seconds: 20, seed: 11, bpm: 80, keyscale: 'D minor', filenamePrefix: 'v4/score' });
+  assert.equal(rendered.outputNodeId, '10');
+  assert.equal(rendered.seconds, 20);
+  assert.equal(rendered.graph['1'].inputs.unet_name, 'acestep_v1.5_turbo.safetensors');
+  assert.deepEqual(rendered.graph['2'].inputs, { clip_name1: 'qwen_0.6b_ace15.safetensors', clip_name2: 'qwen_1.7b_ace15.safetensors', type: 'ace', device: 'default' });
+  assert.equal(rendered.graph['3'].inputs.vae_name, 'ace_1.5_vae.safetensors');
+  assert.equal(rendered.graph['4'].inputs.shift, 3);
+  assert.equal(rendered.graph['5'].class_type, 'TextEncodeAceStepAudio1.5');
+  assert.equal(rendered.graph['5'].inputs.tags, 'minimal atmospheric score, low strings, soft piano, 80 bpm');
+  assert.equal(rendered.graph['5'].inputs.lyrics, '');
+  assert.equal(rendered.graph['5'].inputs.duration, 20);
+  assert.equal(rendered.graph['5'].inputs.bpm, 80);
+  assert.equal(rendered.graph['5'].inputs.seed, 11);
+  assert.equal(rendered.graph['5'].inputs.keyscale, 'D minor');
+  assert.deepEqual(rendered.graph['6'].inputs.conditioning, ['5', 0]);
+  assert.deepEqual(rendered.graph['7'].inputs, { seconds: 20, batch_size: 1 });
+  assert.deepEqual(rendered.graph['8'].inputs, { model: ['4', 0], positive: ['5', 0], negative: ['6', 0], latent_image: ['7', 0], seed: 11, steps: 8, cfg: 1, sampler_name: 'euler', scheduler: 'simple', denoise: 1 });
+  assert.deepEqual(rendered.graph['9'].inputs, { samples: ['8', 0], vae: ['3', 0] });
+  assert.deepEqual(rendered.graph['10'].inputs, { audio: ['9', 0], filename_prefix: 'v4/score', format: 'flac' });
+  await assert.rejects(renderAceStepScore({ tags: '  ' }), /Music tags are required/);
+  await assert.rejects(renderAceStepScore({ tags: 'ambient', seconds: 2 }), /between 5 and 300/);
+  await assert.rejects(renderAceStepScore({ tags: 'ambient', timesignature: '5' }), /timesignature/);
 });

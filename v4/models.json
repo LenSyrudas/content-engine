@@ -11,16 +11,40 @@
     "diskFreeRecommendedGB": 140,
     "envDir": "engine/rocm-7.2.1",
     "wheels": [
-      { "name": "rocm_sdk_core", "url": "https://repo.radeon.com/rocm/windows/rocm-rel-7.2.1/rocm_sdk_core-7.2.1-py3-none-win_amd64.whl" },
-      { "name": "rocm_sdk_devel", "url": "https://repo.radeon.com/rocm/windows/rocm-rel-7.2.1/rocm_sdk_devel-7.2.1-py3-none-win_amd64.whl" },
-      { "name": "rocm_sdk_libraries_custom", "url": "https://repo.radeon.com/rocm/windows/rocm-rel-7.2.1/rocm_sdk_libraries_custom-7.2.1-py3-none-win_amd64.whl" },
-      { "name": "rocm", "url": "https://repo.radeon.com/rocm/windows/rocm-rel-7.2.1/rocm-7.2.1.tar.gz" },
-      { "name": "torch", "url": "https://repo.radeon.com/rocm/windows/rocm-rel-7.2.1/torch-2.9.1%2Brocm7.2.1-cp312-cp312-win_amd64.whl" },
-      { "name": "torchaudio", "url": "https://repo.radeon.com/rocm/windows/rocm-rel-7.2.1/torchaudio-2.9.1%2Brocm7.2.1-cp312-cp312-win_amd64.whl" },
-      { "name": "torchvision", "url": "https://repo.radeon.com/rocm/windows/rocm-rel-7.2.1/torchvision-0.24.1%2Brocm7.2.1-cp312-cp312-win_amd64.whl" }
+      {
+        "name": "rocm_sdk_core",
+        "url": "https://repo.radeon.com/rocm/windows/rocm-rel-7.2.1/rocm_sdk_core-7.2.1-py3-none-win_amd64.whl"
+      },
+      {
+        "name": "rocm_sdk_devel",
+        "url": "https://repo.radeon.com/rocm/windows/rocm-rel-7.2.1/rocm_sdk_devel-7.2.1-py3-none-win_amd64.whl"
+      },
+      {
+        "name": "rocm_sdk_libraries_custom",
+        "url": "https://repo.radeon.com/rocm/windows/rocm-rel-7.2.1/rocm_sdk_libraries_custom-7.2.1-py3-none-win_amd64.whl"
+      },
+      {
+        "name": "rocm",
+        "url": "https://repo.radeon.com/rocm/windows/rocm-rel-7.2.1/rocm-7.2.1.tar.gz"
+      },
+      {
+        "name": "torch",
+        "url": "https://repo.radeon.com/rocm/windows/rocm-rel-7.2.1/torch-2.9.1%2Brocm7.2.1-cp312-cp312-win_amd64.whl"
+      },
+      {
+        "name": "torchaudio",
+        "url": "https://repo.radeon.com/rocm/windows/rocm-rel-7.2.1/torchaudio-2.9.1%2Brocm7.2.1-cp312-cp312-win_amd64.whl"
+      },
+      {
+        "name": "torchvision",
+        "url": "https://repo.radeon.com/rocm/windows/rocm-rel-7.2.1/torchvision-0.24.1%2Brocm7.2.1-cp312-cp312-win_amd64.whl"
+      }
     ],
     "pipRequirementsFile": "v4/engine/requirements.txt",
-    "verificationCommand": ["-c", "import torch; print(torch.__version__, torch.cuda.is_available(), torch.cuda.get_device_name(0))"],
+    "verificationCommand": [
+      "-c",
+      "import torch; print(torch.__version__, torch.cuda.is_available(), torch.cuda.get_device_name(0))"
+    ],
     "engine": {
       "id": "comfyui-0.48.2-native",
       "version": "0.48.2",
@@ -115,7 +139,9 @@
       "label": "LTX-2.5 DFR refinement files — detailing LoRA, spatial/temporal upscalers, duration head",
       "role": "video-refine",
       "required": false,
-      "dependsOn": ["ltx-2.5"],
+      "dependsOn": [
+        "ltx-2.5"
+      ],
       "gated": true,
       "license": {
         "id": "LTX-2.x Community License",
@@ -156,103 +182,59 @@
         "requireAcceptance": false,
         "summary": "MIT code and weights; generated music explicitly allowed for commercial use."
       },
-      "alsoConsider": "8-step turbo DiT (~4.8GB) with 1.7B 5Hz LM planner and VAE. Generates songs up to 10 minutes; supports CUDA, ROCm/AMD, Intel and Apple hardware.",
+      "alsoConsider": "ComfyUI split repack of ACE-Step 1.5 Turbo: 8-step DiT (~4.8GB), 0.6B + 1.7B (5Hz LM planner) text encoders and VAE; runs natively in the hidden engine (UNETLoader + DualCLIPLoader type ace + VAELoader). Generates music up to 10 minutes; supports CUDA, ROCm/AMD, Intel and Apple hardware.",
       "files": [
         {
-          "path": "ace-step/diffusion_models/model.safetensors",
-          "url": "https://huggingface.co/ACE-Music/Ace-Step1.5/resolve/main/acestep-v15-turbo/model.safetensors",
+          "path": "diffusion_models/acestep_v1.5_turbo.safetensors",
+          "url": "https://huggingface.co/Comfy-Org/ace_step_1.5_ComfyUI_files/resolve/main/split_files/diffusion_models/acestep_v1.5_turbo.safetensors",
           "bytes": 4787825604,
           "sha256": "3f6e0797fad420a39bd33979eb6e840e30989e34a3794e843d23b60ec6e422d7"
         },
         {
-          "path": "ace-step/diffusion_models/config.json",
-          "url": "https://huggingface.co/ACE-Music/Ace-Step1.5/resolve/main/acestep-v15-turbo/config.json",
-          "bytes": 1968,
-          "sha256": null
+          "path": "text_encoders/qwen_0.6b_ace15.safetensors",
+          "url": "https://huggingface.co/Comfy-Org/ace_step_1.5_ComfyUI_files/resolve/main/split_files/text_encoders/qwen_0.6b_ace15.safetensors",
+          "bytes": 1191588248,
+          "sha256": "fd4590c82153b8ddb67e15a2e7aaa8afa8b83a858c8a9b82a4831063156aa7a7"
         },
         {
-          "path": "ace-step/diffusion_models/configuration_acestep_v15.py",
-          "url": "https://huggingface.co/ACE-Music/Ace-Step1.5/resolve/main/acestep-v15-turbo/configuration_acestep_v15.py",
-          "bytes": 13130,
-          "sha256": null
+          "path": "text_encoders/qwen_1.7b_ace15.safetensors",
+          "url": "https://huggingface.co/Comfy-Org/ace_step_1.5_ComfyUI_files/resolve/main/split_files/text_encoders/qwen_1.7b_ace15.safetensors",
+          "bytes": 3708523360,
+          "sha256": "ed63e9247d1f55f3ace04fa11e95b085fc82d459c82c5626f0b2e37b91ebd710"
         },
         {
-          "path": "ace-step/diffusion_models/modeling_acestep_v15_turbo.py",
-          "url": "https://huggingface.co/ACE-Music/Ace-Step1.5/resolve/main/acestep-v15-turbo/modeling_acestep_v15_turbo.py",
-          "bytes": 96036,
-          "sha256": null
+          "path": "vae/ace_1.5_vae.safetensors",
+          "url": "https://huggingface.co/Comfy-Org/ace_step_1.5_ComfyUI_files/resolve/main/split_files/vae/ace_1.5_vae.safetensors",
+          "bytes": 337431732,
+          "sha256": "6de92e3a862acd287e08b024ac90f0783a8635451b728721a33ff03565bcb2bb"
+        }
+      ]
+    },
+    "kokoro-82m": {
+      "label": "Kokoro-82M — local neural narration",
+      "role": "narration",
+      "required": false,
+      "dependsOn": [],
+      "gated": false,
+      "license": {
+        "id": "Apache-2.0",
+        "url": "https://huggingface.co/hexgrad/Kokoro-82M",
+        "requireAcceptance": false,
+        "summary": "Apache-2.0 Kokoro-82M ONNX model and voices; runs on CPU in the engine runtime."
+      },
+      "alsoConsider": "82M-parameter ONNX narration voice model with 13 studio voice aliases; CPU inference needs no VRAM alongside LTX-2.5/Z-Image.",
+      "files": [
+        {
+          "path": "kokoro/kokoro-v1.0.onnx",
+          "url": "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1/kokoro-v1.0.onnx",
+          "bytes": 325505369,
+          "sha256": "beb0d1848dee9a49da392cc3df26958d46cfa35d321edf434f52949153f0df3a"
         },
         {
-          "path": "ace-step/diffusion_models/silence_latent.pt",
-          "url": "https://huggingface.co/ACE-Music/Ace-Step1.5/resolve/main/acestep-v15-turbo/silence_latent.pt",
-          "bytes": 3841215,
-          "sha256": "a778e9dd942f5e8b2c09c55370782d318834432b03dabbcdf70e6ed49ad6358b"
-        },
-        {
-          "path": "ace-step/text_encoders/model.safetensors",
-          "url": "https://huggingface.co/ACE-Music/Ace-Step1.5/resolve/main/acestep-5Hz-lm-1.7B/model.safetensors",
-          "bytes": 3708521528,
-          "sha256": "f161689da73e5ecefa28ff780d51c2d92a00f056d021d7933c779ed5c6cd7db8"
-        },
-        {
-          "path": "ace-step/text_encoders/config.json",
-          "url": "https://huggingface.co/ACE-Music/Ace-Step1.5/resolve/main/acestep-5Hz-lm-1.7B/config.json",
-          "bytes": 1385,
-          "sha256": null
-        },
-        {
-          "path": "ace-step/text_encoders/added_tokens.json",
-          "url": "https://huggingface.co/ACE-Music/Ace-Step1.5/resolve/main/acestep-5Hz-lm-1.7B/added_tokens.json",
-          "bytes": 2217787,
-          "sha256": null
-        },
-        {
-          "path": "ace-step/text_encoders/chat_template.jinja",
-          "url": "https://huggingface.co/ACE-Music/Ace-Step1.5/resolve/main/acestep-5Hz-lm-1.7B/chat_template.jinja",
-          "bytes": 4168,
-          "sha256": null
-        },
-        {
-          "path": "ace-step/text_encoders/merges.txt",
-          "url": "https://huggingface.co/ACE-Music/Ace-Step1.5/resolve/main/acestep-5Hz-lm-1.7B/merges.txt",
-          "bytes": 1671853,
-          "sha256": null
-        },
-        {
-          "path": "ace-step/text_encoders/special_tokens_map.json",
-          "url": "https://huggingface.co/ACE-Music/Ace-Step1.5/resolve/main/acestep-5Hz-lm-1.7B/special_tokens_map.json",
-          "bytes": 1824199,
-          "sha256": null
-        },
-        {
-          "path": "ace-step/text_encoders/tokenizer.json",
-          "url": "https://huggingface.co/ACE-Music/Ace-Step1.5/resolve/main/acestep-5Hz-lm-1.7B/tokenizer.json",
-          "bytes": 24321939,
-          "sha256": null
-        },
-        {
-          "path": "ace-step/text_encoders/tokenizer_config.json",
-          "url": "https://huggingface.co/ACE-Music/Ace-Step1.5/resolve/main/acestep-5Hz-lm-1.7B/tokenizer_config.json",
-          "bytes": 14072925,
-          "sha256": null
-        },
-        {
-          "path": "ace-step/text_encoders/vocab.json",
-          "url": "https://huggingface.co/ACE-Music/Ace-Step1.5/resolve/main/acestep-5Hz-lm-1.7B/vocab.json",
-          "bytes": 2776833,
-          "sha256": null
-        },
-        {
-          "path": "ace-step/vae/config.json",
-          "url": "https://huggingface.co/ACE-Music/Ace-Step1.5/resolve/main/vae/config.json",
-          "bytes": 425,
-          "sha256": null
-        },
-        {
-          "path": "ace-step/vae/diffusion_pytorch_model.safetensors",
-          "url": "https://huggingface.co/ACE-Music/Ace-Step1.5/resolve/main/vae/diffusion_pytorch_model.safetensors",
-          "bytes": 337431388,
-          "sha256": "da17edb604c40deaf09e9b24974e590d1ca83a374070e5d0884cfa4bed9a99b0"
+          "path": "kokoro/voices-v1.0.bin",
+          "url": "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1/voices-v1.0.bin",
+          "bytes": 28214398,
+          "sha256": "bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d"
         }
       ]
     }

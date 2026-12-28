@@ -77,6 +77,57 @@ test('ROCm engine runtime installs the isolated env, wheels, requirements and pi
   assert.equal((await runtime.state()).verified, false);
 });
 
+test('requirements changes in a new build install only the new dependencies, not ROCm wheels or engine', async (t) => {
+  const temporary = await mkdtemp(path.join(root, 'diagnostics', 'v4-runtime-reqh-'));
+  t.after(() => rm(temporary, { recursive: true, force: true }));
+  const basePythonDir = path.join(temporary, 'base-python');
+  await mkdir(basePythonDir, { recursive: true });
+  await writeFile(path.join(basePythonDir, 'python.exe'), 'fake-python');
+  const requirementsPath = path.join(temporary, 'requirements.txt');
+  await writeFile(requirementsPath, 'numpy>=1.25.0\n');
+  const manifest = await loadV4Manifest();
+  const calls = [];
+  let requirementInstalls = 0;
+  const runImpl = async (command, args) => {
+    calls.push(args);
+    if (args[0] === '-m' && args[1] === 'pip' && args[2] === '--version') return { code: 0, stdout: 'pip 25.0', stderr: '' };
+    if (args[0] === '-m' && args[1] === 'pip' && args[2] === 'install') {
+      if (args.includes('-r')) requirementInstalls += 1;
+      return { code: 0, stdout: 'installed', stderr: '' };
+    }
+    if (args[0] === '-m' && args[1] === 'zipfile') {
+      const extractDir = args[args.length - 1];
+      const inner = path.join(extractDir, 'ComfyUI-0.48.2');
+      await mkdir(inner, { recursive: true });
+      await writeFile(path.join(inner, 'main.py'), '# fake engine\n');
+      await writeFile(path.join(inner, 'comfyui_version.py'), '__version__ = "0.48.2"\n');
+      return { code: 0, stdout: '', stderr: '' };
+    }
+    if (args[0] === '-c') return { code: 0, stdout: '2.9.1+rocm7.2.1 True AMD Radeon RX 9070 XT', stderr: '' };
+    throw new Error(`Unexpected command: ${args.join(' ')}`);
+  };
+  const fetchImpl = async (url) => {
+    if (url.includes('get-pip.py')) return new Response(Buffer.from('# get pip'), { status: 200, headers: { 'content-length': '8' } });
+    if (url.includes('codeload.github.com')) return new Response(Buffer.from('PK fake zip bytes'), { status: 200, headers: { 'content-length': '17' } });
+    return new Response('not found', { status: 404 });
+  };
+  const runtime = createEngineRuntime({ dataRoot: temporary, manifest, python: path.join(basePythonDir, 'python.exe'), requirementsPath, fetchImpl, runImpl });
+  await runtime.install();
+  assert.equal(requirementInstalls, 1);
+  assert.equal((await runtime.state()).installed, true);
+  const before = calls.length;
+  await writeFile(requirementsPath, 'numpy>=1.25.0\nsoundfile==0.13.1\n');
+  const changed = await runtime.state();
+  assert.equal(changed.installed, false);
+  assert.equal(changed.requirementsChanged, true);
+  assert.equal((await runtime.ensureReady()).verified, true);
+  const after = calls.slice(before);
+  assert.equal(requirementInstalls, 2);
+  assert.equal(after.some((args) => args.some((arg) => arg.includes('repo.radeon.com'))), false);
+  assert.equal(after.some((args) => args.includes('zipfile')), false);
+  assert.equal((await runtime.state()).installed, true);
+});
+
 test('engine archive falls back to the Python downloader when Node fetch fails', async (t) => {
   const temporary = await mkdtemp(path.join(root, 'diagnostics', 'v4-runtime-fetchfail-'));
   t.after(() => rm(temporary, { recursive: true, force: true }));
