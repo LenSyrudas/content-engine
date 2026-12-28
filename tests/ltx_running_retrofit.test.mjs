@@ -9,8 +9,10 @@ import { test } from 'node:test';
 import { createLocalComfyManager } from '../server/local-comfy.mjs';
 import { applyLtxCoordinatePatch } from '../server/local-video-installer.mjs';
 
-// Unpatched LTX coordinate source from the pinned ComfyUI 0.3.57 runtime. On DirectML the 5D
-// repeat in get_latent_coords throws "the dimesion of at::Tensor must be 4 or lower, but got 5".
+// Authentic unpatched get_latent_coords from the pinned ComfyUI 0.3.57 runtime. On DirectML the
+// 5D repeat throws "the dimesion of at::Tensor must be 4 or lower, but got 5". Note the pristine
+// file ends with `return latent_coords` (no .to(device)): the patcher itself must add the move
+// back to the target device after the coordinates become 4D.
 const UNPATCHED_PATCHIFIER = `class Patchifier:
     def get_latent_coords(self, latent_num_frames, latent_height, latent_width, batch_size, device):
         latent_sample_coords = torch.meshgrid(
@@ -19,7 +21,12 @@ const UNPATCHED_PATCHIFIER = `class Patchifier:
             torch.arange(0, latent_width, self._patch_size[2], device=device),
             indexing="ij",
         )
-        return latent_coords.to(device)
+        latent_sample_coords = torch.stack(latent_sample_coords, dim=0)
+        latent_coords = latent_sample_coords.unsqueeze(0).repeat(batch_size, 1, 1, 1, 1)
+        latent_coords = rearrange(
+            latent_coords, "b c f h w -> b c (f h w)", b=batch_size
+        )
+        return latent_coords
 `;
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -131,6 +138,7 @@ test('an LTX start relaunches a managed ComfyUI that was started earlier without
   // The DirectML 5D-coordinate compatibility patch is applied before the runtime launches, so an
   // existing installation missing it no longer crashes later in SamplerCustom.
   assert.match(readFileSync(patchifierPath, 'utf8'), /coord_device = torch\.device\("cpu"\) if device\.type == "privateuseone" else device/);
+  assert.match(readFileSync(patchifierPath, 'utf8'), /return latent_coords\.to\(device\)/);
   assert.equal(await applyLtxCoordinatePatch(comfyRoot), 'already-patched');
   // The fake ComfyUI booted with FORCE_UNREGISTERED, simulating a runtime that started before the
   // extension existed. A later LTX production reuses the same backend/profile, so it must verify
@@ -187,6 +195,7 @@ test('an LTX start relaunches a managed ComfyUI that was started earlier without
   const relaunched = await fresh.start('directml', 'ltx2b');
   assert.equal(relaunched.managed, true, 'an unpatched running managed runtime must be reclaimed and relaunched, not adopted');
   assert.match(readFileSync(patchifierPath, 'utf8'), /coord_device = torch\.device\("cpu"\) if device\.type == "privateuseone" else device/);
+  assert.match(readFileSync(patchifierPath, 'utf8'), /return latent_coords\.to\(device\)/);
   assert.equal((await fresh.checkLtxCompatibility()).registered, true);
 
   // Stop our own runtimes before the after-hook removes the temp directory (Windows locks the

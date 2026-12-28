@@ -283,6 +283,26 @@ const COORDINATE_PATCHED = `        coord_device = torch.device("cpu") if device
             indexing="ij",
         )`;
 
+const COORDINATE_RETURN_ORIGINAL = '        return latent_coords\n';
+const COORDINATE_RETURN_PATCHED = '        return latent_coords.to(device)\n';
+
+// Build the patched 0.3.57 source in memory, or return null when it does not match the pin.
+// The pristine ComfyUI 0.3.57 file ends get_latent_coords with `return latent_coords` (the
+// coordinate grid stays on CPU after the meshgrid patch); it must be returned to the target
+// device as a now-4D tensor so downstream model code gets it where the latents live.
+function patchCoordinateSource(normalized) {
+  let patched = normalized;
+  if (!patched.includes(COORDINATE_PATCHED)) {
+    if (!patched.includes(COORDINATE_ORIGINAL)) return null;
+    patched = patched.replace(COORDINATE_ORIGINAL, COORDINATE_PATCHED);
+  }
+  if (!patched.includes('return latent_coords.to(device)')) {
+    if (!patched.includes(COORDINATE_RETURN_ORIGINAL)) return null;
+    patched = patched.replace(COORDINATE_RETURN_ORIGINAL, COORDINATE_RETURN_PATCHED);
+  }
+  return patched;
+}
+
 // Shared by the LTX installer and by managed DirectML launches: a runtime installed before a
 // compatibility patch existed (or set up outside the installer) would otherwise fail mid-sampling
 // with "the dimesion of at::Tensor must be 4 or lower, but got 5" (5D LTX coordinate tensors on
@@ -293,10 +313,9 @@ export async function applyLtxCoordinatePatch(comfyRoot, log = () => {}) {
   try { source = await readFile(target, 'utf8'); } catch { return 'missing'; }
   const newline = source.includes('\r\n') ? '\r\n' : '\n';
   const normalized = source.replace(/\r\n/g, '\n');
-  if (normalized.includes(COORDINATE_PATCHED)) return 'already-patched';
-  if (!normalized.includes(COORDINATE_ORIGINAL)) return 'unrecognized';
-  const patched = normalized.replace(COORDINATE_ORIGINAL, COORDINATE_PATCHED);
-  if (!patched.includes('return latent_coords.to(device)')) return 'unrecognized';
+  if (normalized.includes(COORDINATE_PATCHED) && normalized.includes('return latent_coords.to(device)')) return 'already-patched';
+  const patched = patchCoordinateSource(normalized);
+  if (patched === null) return 'unrecognized';
   await writeFile(target, patched.replace(/\n/g, newline), 'utf8');
   log('Applied the DirectML 5D-coordinate compatibility patch.');
   return 'patched';
@@ -313,9 +332,8 @@ export async function ltxCoordinatePatchNeeded(comfyRoot) {
   try {
     const source = await readFile(path.join(comfyRoot, 'comfy', 'ldm', 'lightricks', 'symmetric_patchifier.py'), 'utf8');
     const normalized = source.replace(/\r\n/g, '\n');
-    if (normalized.includes(COORDINATE_PATCHED)) return false;
-    if (!normalized.includes(COORDINATE_ORIGINAL)) return false; // Unrecognized build: never auto-repair/restart for it.
-    return normalized.replace(COORDINATE_ORIGINAL, COORDINATE_PATCHED).includes('return latent_coords.to(device)');
+    if (normalized.includes(COORDINATE_PATCHED) && normalized.includes('return latent_coords.to(device)')) return false;
+    return patchCoordinateSource(normalized) !== null; // False for unrecognized builds: never auto-repair/restart for them.
   } catch {
     return false;
   }

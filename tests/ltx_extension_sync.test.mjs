@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { createLocalComfyManager, isManagedComfyCommandLine, syncRequiredLtxExtension, workflowUsesContentEngineNodes } from '../server/local-comfy.mjs';
 import { PINNED_COMFY_VERSION, readComfyUiVersion } from '../server/local-comfy-installer.mjs';
-import { createLocalVideoInstaller } from '../server/local-video-installer.mjs';
+import { applyLtxCoordinatePatch, createLocalVideoInstaller, ltxCoordinatePatchNeeded } from '../server/local-video-installer.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -95,6 +95,43 @@ test('LTX model verification fails immediately with recovery guidance on a non-p
   assert.equal(result.status, 'error');
   assert.match(result.message, /ComfyUI 0\.48\.2.*pinned to ComfyUI 0\.3\.57.*Verify DirectML installation/s);
   assert.match(result.stage, /Pinned ComfyUI runtime required/);
+});
+
+test('the coordinate patch applies to the authentic pristine 0.3.57 source and moves the 4D result back to the device', async (t) => {
+  const temporary = await mkdtemp(path.join(root, 'diagnostics', 'ltx-coord-patch-'));
+  t.after(() => rm(temporary, { recursive: true, force: true }));
+  const target = path.join(temporary, 'comfy', 'ldm', 'lightricks', 'symmetric_patchifier.py');
+  await mkdir(path.dirname(target), { recursive: true });
+  const pristine = `class Patchifier:
+    def get_latent_coords(self, latent_num_frames, latent_height, latent_width, batch_size, device):
+        latent_sample_coords = torch.meshgrid(
+            torch.arange(0, latent_num_frames, self._patch_size[0], device=device),
+            torch.arange(0, latent_height, self._patch_size[1], device=device),
+            torch.arange(0, latent_width, self._patch_size[2], device=device),
+            indexing="ij",
+        )
+        latent_sample_coords = torch.stack(latent_sample_coords, dim=0)
+        latent_coords = latent_sample_coords.unsqueeze(0).repeat(batch_size, 1, 1, 1, 1)
+        latent_coords = rearrange(
+            latent_coords, "b c f h w -> b c (f h w)", b=batch_size
+        )
+        return latent_coords
+`;
+  await writeFile(target, pristine);
+  assert.equal(await ltxCoordinatePatchNeeded(temporary), true);
+  assert.equal(await applyLtxCoordinatePatch(temporary), 'patched');
+  const patched = await readFile(target, 'utf8');
+  assert.match(patched, /coord_device = torch\.device\("cpu"\) if device\.type == "privateuseone" else device/);
+  assert.match(patched, /device=coord_device/);
+  assert.match(patched, /return latent_coords\.to\(device\)/);
+  assert.equal(await ltxCoordinatePatchNeeded(temporary), false);
+  assert.equal(await applyLtxCoordinatePatch(temporary), 'already-patched');
+  // A file patched by an older build that only changed the meshgrid device (no .to(device))
+  // is still repaired by the next patch pass.
+  await writeFile(target, patched.replace('return latent_coords.to(device)', 'return latent_coords'));
+  assert.equal(await ltxCoordinatePatchNeeded(temporary), true);
+  assert.equal(await applyLtxCoordinatePatch(temporary), 'patched');
+  assert.match(await readFile(target, 'utf8'), /return latent_coords\.to\(device\)/);
 });
 
 test('unrelated custom workflows do not install the companion extension', async (t) => {
