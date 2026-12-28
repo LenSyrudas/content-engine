@@ -226,7 +226,10 @@ export function createEngineRuntime({
     if (force || !marker.wheelsInstalled) {
       report(onProgress, 'rocm', 10, 'Installing ROCm 7.2.1 PyTorch wheels (several GB, one time)…');
       const urls = runtimeSpec.wheels.map((wheel) => wheel.url);
-      await run(envPython, ['-m', 'pip', 'install', '--disable-pip-version-check', '--no-cache-dir', ...urls], { label: 'ROCm PyTorch install', signal });
+      // A forced reinstall replaces the wheel files and regenerates pip console-script launchers
+      // (Scripts\offload-arch.exe embeds the absolute python path and goes stale if the env moved).
+      const forceArgs = force ? ['--force-reinstall', '--no-deps'] : [];
+      await run(envPython, ['-m', 'pip', 'install', '--disable-pip-version-check', '--no-cache-dir', ...forceArgs, ...urls], { label: 'ROCm PyTorch install', signal });
       marker.wheelsInstalled = true;
       await writeFile(markerPath, JSON.stringify(marker, null, 2));
     }

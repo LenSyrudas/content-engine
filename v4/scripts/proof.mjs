@@ -93,7 +93,7 @@ if (!explicitDataDir && !process.env.CONTENT_ENGINE_V4_DATA_DIR && !flag('check'
   try {
     mkdirSync(dataRoot, { recursive: true });
     renameSync(legacyV4, path.join(dataRoot, 'v4'));
-    console.log(`[v4-proof] Moved existing v4 engine runtime from "${legacyV4}" to the space-free path "${path.join(dataRoot, 'v4')}".`);
+    console.log(`[v4-proof] Moved existing v4 engine runtime from "${legacyV4}" to the space-free path "${path.join(dataRoot, 'v4')}". Because pip entry-point launchers embed the old path, run once with --force-runtime if GPU verification reports offload-arch failure.`);
   } catch (error) {
     console.error(`[v4-proof] Could not move the existing v4 runtime from "${legacyV4}" to "${path.join(dataRoot, 'v4')}": ${error.message}. Move the folder manually (no running process should use it).`);
   }
