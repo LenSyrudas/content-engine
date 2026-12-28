@@ -5,7 +5,7 @@
 //   node v4\scripts\proof.mjs --install-runtime --install-models --accept-license
 // Environment: HF_TOKEN for the gated LTX-2.5 download (after accepting its licence on HuggingFace).
 import { spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdirSync, renameSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -33,10 +33,12 @@ Usage (run from the extracted content-engine folder):
 
 Options:
   --check            Print environment diagnostics and exit (nothing is installed).
-  --install-runtime  Install the isolated ROCm engine runtime if missing (or force reinstall).
+  --install-runtime  Install missing ROCm engine runtime steps (completed steps are reused).
+  --force-runtime    Reinstall the ROCm wheels, requirements and engine from scratch.
   --install-models   Download/verify missing model packs.
   --accept-license   Accept the LTX-2.5 Community Licence for this run.
-  --data-dir <dir>   Where engine/models live (default: %APPDATA%\\Content Engine\\workspace).
+  --data-dir <dir>   Where engine/models live. Default: %LOCALAPPDATA%\\ContentEngineV4
+                     (must not contain spaces — ROCm's offload-arch fails on such paths).
   --python <exe>     Python 3.12 interpreter to copy into the isolated engine runtime.
   --seconds <n>      LTX-2.5 clip length (default 5).
   --seed <n>         Seed (default 42).
@@ -74,12 +76,28 @@ function findPython(explicit) {
   return { path: null, tried };
 }
 
-const dataRoot = path.resolve(option('data-dir', process.env.CONTENT_ENGINE_V4_DATA_DIR || path.join(process.env.APPDATA || homedir(), 'Content Engine', 'workspace')));
+const explicitDataDir = option('data-dir', null);
+const defaultDataRoot = path.join(process.env.LOCALAPPDATA || path.join(homedir(), 'AppData', 'Local'), 'ContentEngineV4');
+const legacyV4 = path.join(process.env.APPDATA || path.join(homedir(), 'AppData', 'Roaming'), 'Content Engine', 'workspace', 'v4');
+const dataRoot = path.resolve(explicitDataDir || process.env.CONTENT_ENGINE_V4_DATA_DIR || defaultDataRoot);
 const installRuntime = flag('install-runtime');
+const forceRuntime = flag('force-runtime');
 const installModels = flag('install-models');
 const acceptLicense = flag('accept-license');
 
 if (flag('help') || argv.length === 0) { usage(); process.exit(0); }
+// One-time migration: earlier alpha builds installed the runtime under a data root containing a
+// space ("Content Engine"), which breaks ROCm's offload-arch.exe. Move the existing v4 folder to
+// the space-free default so the installed wheels/engine are reused.
+if (!explicitDataDir && !process.env.CONTENT_ENGINE_V4_DATA_DIR && !flag('check') && !existsSync(path.join(dataRoot, 'v4')) && existsSync(legacyV4)) {
+  try {
+    mkdirSync(dataRoot, { recursive: true });
+    renameSync(legacyV4, path.join(dataRoot, 'v4'));
+    console.log(`[v4-proof] Moved existing v4 engine runtime from "${legacyV4}" to the space-free path "${path.join(dataRoot, 'v4')}".`);
+  } catch (error) {
+    console.error(`[v4-proof] Could not move the existing v4 runtime from "${legacyV4}" to "${path.join(dataRoot, 'v4')}": ${error.message}. Move the folder manually (no running process should use it).`);
+  }
+}
 
 const nodeMajor = Number(process.versions.node.split('.')[0]);
 const python = findPython(option('python'));
@@ -102,6 +120,7 @@ try {
   if (nodeMajor < 18) throw new Error(`Node.js 18+ is required (found ${process.version}). Install Node.js 22 LTS from nodejs.org.`);
   if (!python.path) throw new Error(`Python 3.12 (64-bit) was not found. Install Python 3.12 x64 from python.org (tick "Add python.exe to PATH") or pass --python "C:\\Path\\To\\Python312\\python.exe". Tried: ${python.tried.join(' | ')}`);
   if (process.platform !== 'win32') throw new Error('The v4 ROCm runtime target is Windows 11 x64.');
+  if (/\s/.test(dataRoot)) throw new Error(`The data dir "${dataRoot}" contains a space. ROCm's offload-arch.exe on Windows fails on paths with spaces, so use a space-free path such as --data-dir "C:\\ContentEngineV4" (or omit --data-dir to use the default ${defaultDataRoot}).`);
 
   const manifest = await loadV4Manifest(path.join(ROOT, 'v4', 'models.json'));
   const store = createModelStore({ dataRoot, manifest, fallbackDownloader: createPythonDownloader({ python: python.path }) });
@@ -119,7 +138,7 @@ try {
       log('Installing ROCm 7.2.1 PyTorch + pinned engine (several GB, one time)…');
       let lastStage = '';
       runtimeState = await runtime.install({
-        force: installRuntime,
+        force: forceRuntime,
         onProgress: (event) => {
           if (event.stage !== lastStage || event.percent === 100) {
             lastStage = event.stage;
