@@ -1,0 +1,104 @@
+# Content Engine v4 — Local Realism Film Studio
+
+Status: **Phase 0 scaffold started** (model manifest, app-owned model store, decision record).
+The v3/3.9.x app stays runnable in parallel until the v4 engine proves a complete shot end-to-end.
+
+## Goal
+
+Prompt → realistic films and short-form video, generated **entirely on local models**, with no
+external model services, no user-installed engine, no endpoints, no folders to configure, no
+custom nodes, no hand-exported API workflows and no compatibility patching.
+
+## Target hardware (decided)
+
+- **Primary:** Windows 11, **AMD Radeon RX 9070 XT 16GB** (gfx1201, RDNA4), 64 GB system RAM
+  recommended, ~140 GB free disk for the core packs + refinement pack.
+- **GPU runtime:** **AMD ROCm 7.2.1 + PyTorch 2.9.1+rocm7.2.1 on Python 3.12** (official AMD
+  Windows ROCm wheels, AMD Software 26.2.2+ driver). RDNA4 supports FP16 and FP8 in this stack.
+- **DirectML is retired.** Upstream ComfyUI removed the DirectML backend; it is not coming back.
+  The old DirectML patching machinery is v3-only and is not used by v4.
+- Optional future target: NVIDIA CUDA build of the same engine (same manifest, different runtime
+  wheels). Not part of Phase 1.
+
+## Model stack (locked)
+
+| Role | Model / pack | Notes | Licence |
+|---|---|---|---|
+| Video + native audio | **LTX-2.5 22B distilled** (`ltx-2.5`) | T2V, I2V, FLF2V, A2V, Retake, Dub-It; 48 kHz stereo audio; 8n+1 frames at 24 fps; ConvRot INT8 lower-VRAM files from Lightricks/LTX-2.5. | LTX-2.x Community Licence (gated HF, free commercial under $10M revenue) |
+| DFR refinement (optional) | **LTX-2.5 refine** (`ltx-2.5-refine`) | Detailing LoRA (450), spatial x2 + temporal x2 upscalers, duration head — enables the official DFR hero-shot pipeline. | same |
+| Keyframes & character sheets | **Z-Image-Turbo 6B** (`z-image-turbo`) | 8-step, Apache-2.0, top photorealism/skin detail; Comfy-Org repack (INT8 ConvRot DiT, FP8 text encoder, VAE). | Apache-2.0 |
+| Original score | **ACE-Step 1.5 Turbo** (`ace-step-1.5`) | 8-step 4.8 GB DiT + 1.7 B 5 Hz LM planner + VAE; MIT licence, explicit commercial-use grant for generated music; runs on AMD/CUDA/Intel. | MIT |
+| Narration | Kokoro-82M ONNX (already owned by the product) or Qwen3-TTS 1.7B | Kokoro stays for fast CPU narration; Qwen3-TTS (Apache-2.0) is the later upgrade for expressive/cloned dialogue. | Apache-2.0 |
+| Writer / director | local Qwen3.8 27B GGUF via bundled llama.cpp worker | No external Ollama service required. | model-specific |
+
+Rejected: Wan 2.5/2.6/3.0/HappyWan (closed API, no weights); Qwen-Image-2.1 / FLUX.2 dev / klein 9B
+(non-commercial); Stable Audio Open (revenue-threshold); MiniMax H3 (optional only: territory
+licence excludes US/EU/UK/South Korea, slow, 42.5 GB).
+
+## Architecture — engine embedded, models app-owned
+
+```
+Electron / React UI (rewired)
+        │  same-origin API
+server (Node)
+  ├── v4 model store          v4/server/model-store.mjs   (manifest, resumable downloads, SHA/size verify, licence gate)
+  ├── v4 engine supervisor    (to build)                  (starts/stops the bundled hidden engine, picks GPU runtime)
+  └── v4 pipeline workers     (to build)                  (writes/reads JSON job files, SSE progress)
+        │
+bundled Python 3.12 runtime (ROCm wheels, pinned)
+  ├── ComfyUI 0.48.2 headless engine (inside app data/resources, loopback, app-owned port, never user-configured)
+  │     native LTX-2.5 / Z-Image / ACE-Step graphs stored as internal templates (no custom nodes, no patches)
+  ├── Kokoro ONNX worker
+  └── llama.cpp worker (Qwen3.8)
+```
+
+- **"Embedded" means** the engine source, Python runtime and dependency versions are bundled and
+  managed by the app. Model weights (40 GB+) are installed once through the in-app model store
+  (`<dataRoot>/v4/models`) — one-click, resumable, licence-gated. No user enters paths, URLs,
+  endpoints, workflows, or installs ComfyUI.
+- **Model store** (implemented in Phase 0):
+  - `v4/models.json` — pinned packs, exact files, byte sizes, SHA-256 where published, licence
+    metadata, HF gated flags and runtime wheels.
+  - `v4/server/model-store.mjs` — app-owned storage, licence acceptance, resumable HTTP Range
+    downloads, gated-repo detection (401/403 → token guidance), size/SHA verification, `.verified`
+    markers so multi-GB models are not re-hashed on every poll, dependency checks, removal.
+  - HF token: user supplies one for the gated LTX-2.5 repo (`HF_TOKEN` env or installer field);
+    token is never stored in plain text by the store and never logged.
+- **Why the hidden engine is ComfyUI 0.48.2 native on ROCm:** the vendor's reduced-VRAM LTX-2.5
+  files are Comfy-format ConvRot INT8; ComfyUI 0.48.x ships native LTX-2.5 (T2V/I2V/FLF2V/DFR with
+  audio), Z-Image and ACE-Step support, and official Windows ROCm PyTorch is what AMD supports on
+  RDNA4. Official `ltx-pipelines` (CUDA 12.7 / PyTorch ~2.7) remains an option for a future CUDA
+  build, not the ROCm path.
+
+## ROCm runtime pins (from AMD's official Windows PyTorch 7.2.1 instructions)
+
+Python 3.12, driver 26.2.2+:
+- `rocm_sdk_core`, `rocm_sdk_devel`, `rocm_sdk_libraries_custom`, `rocm-7.2.1` wheels/archive from
+  `repo.radeon.com/rocm/windows/rocm-rel-7.2.1/`
+- `torch-2.9.1+rocm7.2.1`, `torchaudio-2.9.1+rocm7.2.1`, `torchvision-0.24.1+rocm7.2.1` (cp312 win_amd64)
+- verification: `torch.cuda.is_available() == True`, `torch.cuda.get_device_name(0)` shows the RX 9070 XT
+- engine Python requirements pinned in `v4/engine/requirements.txt` (from ComfyUI 0.48.2, torch removed)
+
+## Production pipeline (to build in Phase 1–2)
+
+`Brief → local LLM screenplay + shot list (prompt, audio/sound description, duration 4–15 s, continuity notes) → Z-Image-Turbo first/last keyframes + character/location reference sheets → LTX-2.5 per shot (I2V/FLF2V + native audio; DFR for hero shots) → Retake/Dub-It fixes → ACE-Step score + Kokoro narration → editorial assembly (24 fps, clean cuts, captions) → master (H.264 + ProRes + Web)`.
+
+Continuity: character/reference sheets generated once with Z-Image-Turbo; each shot anchored on
+keyframes produced from those references; LTX Retake re-renders a failed time region without
+rerolling the take; Dub-It re-voices without touching picture.
+
+## Phases
+
+| Phase | Scope | Status |
+|---|---|---|
+| 0 | Decision record, `v4/models.json` manifest, model store + tests | **Done (scaffold)** |
+| 1 | Runtime installer (ROCm env + hidden engine + requirements lock), engine supervisor, one real shot: Z-Image keyframe → LTX-2.5 I2V with native audio on the RX 9070 XT | Next |
+| 2 | Film pipeline: shot list schema, keyframe continuity, DFR refine pack, Retake, ACE-Step, Kokoro/Qwen3-TTS, editorial assembly and mastering | Planned |
+| 3 | UI rewire: single Models page (install/size/licence/status), remove ComfyUI/provider/folder/endpoint/workflow UI and v3 ComfyUI server modules | Planned |
+| 4 | Packaging (installer bundles engine/runtime, downloads models on consent), low-VRAM fallback, optional CUDA build | Planned |
+
+## Tests
+
+```
+node --test v4/tests/model-store.test.mjs
+```
