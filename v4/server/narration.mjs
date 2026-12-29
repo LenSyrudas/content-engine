@@ -1,10 +1,20 @@
 import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
-export const KOKORO_SCRIPT = path.resolve(MODULE_DIR, '..', 'engine', 'kokoro_speak.py');
 export const KOKORO_VOICES = ['marin', 'cedar', 'alloy', 'ash', 'ballad', 'coral', 'echo', 'fable', 'nova', 'onyx', 'sage', 'shimmer', 'verse'];
+
+// Packaged builds keep Python scripts outside app.asar under <engineRoot>/v4/engine.
+export function kokoroScriptPath() {
+  const engineRoot = process.env.CONTENT_ENGINE_ENGINE_ROOT;
+  if (engineRoot) {
+    const candidate = path.resolve(engineRoot, 'v4', 'engine', 'kokoro_speak.py');
+    if (existsSync(candidate)) return candidate;
+  }
+  return path.resolve(MODULE_DIR, '..', 'engine', 'kokoro_speak.py');
+}
 
 export function narrationModelPaths(dataRoot) {
   const base = path.join(dataRoot, 'v4', 'models', 'kokoro');
@@ -16,7 +26,7 @@ export function narrationModelPaths(dataRoot) {
  * segments: [{ id, text, voice?, speed?, output }] where output is the destination WAV path.
  */
 export function synthesizeNarration({
-  python, dataRoot, segments, store = null, scriptPath = KOKORO_SCRIPT,
+  python, dataRoot, segments, store = null, scriptPath = null,
   spawnImpl = spawn, timeoutMs = 15 * 60 * 1000, signal,
 }) {
   return new Promise((resolve, reject) => {
@@ -33,7 +43,7 @@ export function synthesizeNarration({
           voice: segment.voice || 'marin', speed: segment.speed ?? 1, output: segment.output,
         })),
       });
-      const child = spawnImpl(python, [scriptPath], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+      const child = spawnImpl(python, [scriptPath || kokoroScriptPath()], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
       let stdout = '';
       let stderr = '';
       let settled = false;

@@ -1,9 +1,12 @@
+import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
-const WORKFLOW_DIR = path.resolve(MODULE_DIR, '..', 'engine', 'workflows');
+const ENGINE_ROOT = process.env.CONTENT_ENGINE_ENGINE_ROOT;
+const PACKAGED_WORKFLOWS = ENGINE_ROOT ? path.resolve(ENGINE_ROOT, 'v4', 'engine', 'workflows') : null;
+const WORKFLOW_DIR = PACKAGED_WORKFLOWS && existsSync(PACKAGED_WORKFLOWS) ? PACKAGED_WORKFLOWS : path.resolve(MODULE_DIR, '..', 'engine', 'workflows');
 
 export async function loadWorkflowTemplate(name) {
   const file = path.join(WORKFLOW_DIR, name.endsWith('.json') ? name : `${name}.json`);

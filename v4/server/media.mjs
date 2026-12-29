@@ -8,6 +8,15 @@ const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(MODULE_DIR, '..', '..');
 const SCRIPT_DIR = path.resolve(MODULE_DIR, '..', 'engine');
 
+function extractScriptPath() {
+  const engineRoot = process.env.CONTENT_ENGINE_ENGINE_ROOT;
+  if (engineRoot) {
+    const candidate = path.resolve(engineRoot, 'v4', 'engine', 'extract_last_frame.py');
+    if (existsSync(candidate)) return candidate;
+  }
+  return path.join(SCRIPT_DIR, 'extract_last_frame.py');
+}
+
 function ffmpegFromBinaries(binaries) {
   if (!existsSync(binaries)) return null;
   try {
@@ -74,8 +83,7 @@ export async function extractLastFrame(videoPath, outputPath, { ffmpeg = findFfm
     if (!python) throw new Error(`FFmpeg could not extract the last frame from ${videoPath}: ${lastError}`);
   }
   await rm(outputPath, { force: true });
-  const script = path.join(SCRIPT_DIR, 'extract_last_frame.py');
-  const result = await runProcess(python, [script, videoPath, outputPath], signal);
+  const result = await runProcess(python, [extractScriptPath(), videoPath, outputPath], signal);
   if (result.code === 0 && existsSync(outputPath)) return outputPath;
   throw new Error(`The engine Python could not extract the last frame from ${videoPath}: ${(result.stderr || `exit ${result.code}`).trim().slice(-600)}`);
 }

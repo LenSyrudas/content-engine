@@ -129,9 +129,22 @@ export async function registerV4Routes(app, options) {
     res.json({ job: publicJob(job) });
   });
 
-  app.post('/api/v4/engine/start', async (_req, res) => {
-    try { res.json({ engine: await supervisor.start() }); }
-    catch (error) { res.status(500).json({ error: error.message, engine: supervisor.state() }); }
+  app.post('/api/v4/engine/start', async (req, res) => {
+    try {
+      const options = typeof req.body?.lowVram === 'boolean' ? { lowVram: req.body.lowVram } : {};
+      res.json({ engine: await supervisor.start(options) });
+    } catch (error) { res.status(500).json({ error: error.message, engine: supervisor.state() }); }
+  });
+
+  // Low-VRAM mode (ComfyUI --lowvram) for 8-12 GB GPUs. Restarts the engine only if it is running.
+  app.post('/api/v4/engine/config', async (req, res) => {
+    try {
+      const lowVram = Boolean(req.body?.lowVram);
+      const state = supervisor.state();
+      if (state.running) await supervisor.start({ lowVram });
+      else supervisor.setLowVram?.(lowVram);
+      res.json({ engine: supervisor.state() });
+    } catch (error) { res.status(500).json({ error: error.message, engine: supervisor.state() }); }
   });
 
   app.post('/api/v4/engine/stop', async (_req, res) => {

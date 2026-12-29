@@ -230,6 +230,20 @@ export default function ModelsPage({ state, refreshState }) {
       setEngineBusy(false);
     }
   }
+  async function setLowVram(enabled) {
+    setNotice(null);
+    setEngineBusy(true);
+    try {
+      await postJson('/api/v4/engine/config', { lowVram: enabled });
+      await refreshState();
+      setNotice({ type: 'ok', text: enabled ? 'Low-VRAM mode enabled (engine restarts with --lowvram).' : 'Low-VRAM mode disabled.' });
+    } catch (error) {
+      setNotice({ type: 'error', text: error.message });
+      refreshState();
+    } finally {
+      setEngineBusy(false);
+    }
+  }
 
   const runtimeTone = runtime?.installed ? (runtime.verified ? 'ok' : 'error') : 'muted';
   const runtimeLabel = runtime?.installed ? (runtime.verified ? 'Installed & verified' : 'Verification failed') : (runtime?.envReady ? 'Incomplete' : 'Not installed');
@@ -262,6 +276,10 @@ export default function ModelsPage({ state, refreshState }) {
         {runtime?.requirementsChanged ? (
           <p className="pack-warning">New pinned Python dependencies are pending from this build — click “Update dependencies” (or just render a film; they install automatically).</p>
         ) : null}
+        <label className="check low-vram-toggle" title="Starts the hidden engine with --lowvram for 8-12 GB GPUs">
+          <input type="checkbox" checked={Boolean(engine?.lowVram)} disabled={engineBusy} onChange={(event) => setLowVram(event.target.checked)} />
+          Low-VRAM mode (--lowvram) — for 8–12 GB GPUs; slower, uses less VRAM
+        </label>
         {runtimeWorking ? <ProgressBar job={runtimeWorking} /> : null}
         <div className="pack-actions">
           {!runtime?.installed ? (

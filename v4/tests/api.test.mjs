@@ -31,12 +31,14 @@ test('v4 API exposes model store, licence/install jobs, runtime install and gene
     install: async ({ onProgress }) => { onProgress?.({ stage: 'rocm', percent: 50, message: 'Installing ROCm wheels' }); return { installed: true, verified: true }; },
   };
   let engineRunning = false;
+  let lowVram = false;
   const inputDir = path.join(temporary, 'engine-input');
   const outputDir = path.join(temporary, 'engine-output');
   const supervisor = {
-    state: () => ({ running: engineRunning, inputDir, outputDir }),
-    start: async () => { engineRunning = true; return { running: true, inputDir, outputDir }; },
-    stop: async () => { engineRunning = false; return { running: false }; },
+    state: () => ({ running: engineRunning, inputDir, outputDir, lowVram }),
+    start: async (options = {}) => { engineRunning = true; if (typeof options.lowVram === 'boolean') lowVram = options.lowVram; return { running: true, inputDir, outputDir, lowVram }; },
+    stop: async () => { engineRunning = false; return { running: false, lowVram }; },
+    setLowVram: (value) => { lowVram = Boolean(value); return lowVram; },
     runPrompt: async (graph) => {
       if (graph['10']?.class_type === 'SaveImage') {
         await mkdir(path.join(outputDir, 'v4'), { recursive: true });
@@ -199,4 +201,13 @@ test('v4 API exposes model store, licence/install jobs, runtime install and gene
 
   const stopped = await postJson('/api/v4/engine/stop');
   assert.equal(stopped.body.engine.running, false);
+
+  const config = await postJson('/api/v4/engine/config', { lowVram: true });
+  assert.equal(config.status, 200);
+  assert.equal(config.body.engine.lowVram, true);
+  const startLow = await postJson('/api/v4/engine/start', { lowVram: true });
+  assert.equal(startLow.body.engine.running, true);
+  assert.equal(startLow.body.engine.lowVram, true);
+  await postJson('/api/v4/engine/stop');
+  await postJson('/api/v4/engine/config', { lowVram: false });
 });

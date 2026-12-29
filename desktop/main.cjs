@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, ipcMain, session, shell } = require('electron');
+const { app, BrowserWindow, dialog, session, shell } = require('electron');
 const { spawn, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const net = require('node:net');
@@ -18,17 +18,27 @@ if (process.env.CONTENT_ENGINE_DESKTOP_DATA_DIR) {
   app.setPath('userData', path.resolve(process.env.CONTENT_ENGINE_DESKTOP_DATA_DIR));
 }
 
-function findPython() {
+// Base Python 3.12 (AMD64) copied into the isolated v4 engine runtime on first install. The
+// packaged app bundles it under resources/engine/runtime/python; a missing base interpreter only
+// affects a fresh runtime install (an already-installed runtime in %LOCALAPPDATA% still works).
+function findBasePython() {
   const engineRoot = app.isPackaged ? path.join(process.resourcesPath, 'engine') : path.resolve(__dirname, '..');
   const bundled = path.join(engineRoot, 'runtime', 'python', 'python.exe');
-  const candidates = [...new Set([process.env.CONTENT_ENGINE_PYTHON, bundled, 'python', 'py'].filter(Boolean))];
+  const candidates = [
+    process.env.CONTENT_ENGINE_PYTHON ? { command: process.env.CONTENT_ENGINE_PYTHON, args: [] } : null,
+    fs.existsSync(bundled) ? { command: bundled, args: [] } : null,
+    { command: 'python', args: [] },
+    { command: 'py', args: ['-3.12'] },
+  ].filter(Boolean);
   for (const candidate of candidates) {
-    const check = spawnSync(candidate, ['-c', 'import sys, numpy, PIL; print(sys.version_info.major)'], {
+    const check = spawnSync(candidate.command, [...candidate.args, '-c', 'import sys, platform; print(sys.executable); print(sys.version_info[0]); print(sys.version_info[1]); print(platform.machine())'], {
       encoding: 'utf8', timeout: 10000, windowsHide: true,
     });
-    if (check.status === 0 && check.stdout.trim() === '3') return candidate;
+    if (check.status !== 0 || !check.stdout) continue;
+    const [exe, major, minor, machine] = check.stdout.trim().split(/\r?\n/).map((line) => line.trim());
+    if (Number(major) === 3 && Number(minor) === 12 && machine === 'AMD64' && exe && fs.existsSync(exe)) return exe;
   }
-  throw new Error('Content Engine’s bundled Python runtime could not start. Reinstall the application or set CONTENT_ENGINE_PYTHON to a compatible Python 3 runtime.');
+  return null;
 }
 
 function configureUpdates() {
@@ -57,7 +67,7 @@ function reservePort() {
 
 async function startApi() {
   apiPort = await reservePort();
-  const python = findPython();
+  const basePython = findBasePython();
   const appRoot = app.getAppPath();
   const engineRoot = app.isPackaged ? path.join(process.resourcesPath, 'engine') : path.resolve(__dirname, '..');
   const serverEntry = path.join(appRoot, 'server', 'index.mjs');
@@ -71,7 +81,8 @@ async function startApi() {
       CONTENT_ENGINE_API_PORT: String(apiPort),
       CONTENT_ENGINE_DATA_DIR: dataDir,
       CONTENT_ENGINE_ENGINE_ROOT: engineRoot,
-      CONTENT_ENGINE_PYTHON: python,
+      CONTENT_ENGINE_V4_ONLY: '1',
+      ...(basePython ? { CONTENT_ENGINE_PYTHON: basePython } : {}),
     },
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
@@ -103,7 +114,7 @@ async function startApi() {
     }
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
-  throw new Error(`The Content Engine server could not start.${apiLog ? `\n\n${apiLog}` : ''}\n\nLast health check (http://127.0.0.1:${apiPort}/api/health): ${lastHealthCheck}\n\nIf the bundled Python check keeps failing: make sure the C: drive has free space for the portable extractor, check that antivirus did not quarantine the extracted runtime, and try the installer build (ContentEngine-Setup) — it runs from a stable install folder instead of extracting to a new temporary folder on every launch.`);
+  throw new Error(`The Content Engine server could not start.${apiLog ? `\n\n${apiLog}` : ''}\n\nLast health check (http://127.0.0.1:${apiPort}/api/health): ${lastHealthCheck}\n\nThe v4 engine manifest (resources/engine/v4/models.json) must ship with the app. Reinstall Content Engine if the files are missing, and check that antivirus did not quarantine the extracted app.`);
 }
 
 function stopApi() {
@@ -132,20 +143,6 @@ function configureDownloads() {
       if (canceled || !filePath) item.cancel();
       else item.setSavePath(filePath);
     }).catch(() => item.cancel());
-  });
-}
-
-function configureLocalServicesFolderPicker() {
-  // One explicit channel, one purpose: the renderer can only request the native
-  // folder dialog for the models install location and receives a single path (or
-  // null) back. Nothing else is reachable from the sandboxed preload bridge.
-  ipcMain.handle('content-engine:select-local-services-folder', async () => {
-    const result = await dialog.showOpenDialog(mainWindow, {
-      title: 'Choose where Content Engine installs models and local services',
-      defaultPath: path.join(app.getPath('userData'), 'workspace', 'local-services'),
-      properties: ['openDirectory', 'createDirectory'],
-    });
-    return result.canceled ? null : result.filePaths[0] || null;
   });
 }
 
@@ -195,7 +192,7 @@ async function createWindow() {
     backgroundColor: '#0c0c12',
     autoHideMenuBar: true,
     icon: path.join(__dirname, '..', 'build', 'icon.png'),
-    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, preload: path.join(__dirname, 'preload.cjs') },
+    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
   mainWindow.once('ready-to-show', () => mainWindow.show());
   mainWindow.on('closed', () => { mainWindow = null; });
@@ -203,9 +200,7 @@ async function createWindow() {
     if (event.level === 'error') browserErrors.push(String(event.message).slice(0, 1000));
   });
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (url === `http://127.0.0.1:${apiPort}/finished-films`) {
-      shell.openPath(path.join(app.getPath('userData'), 'workspace', 'Finished films'));
-    } else if (/^https?:\/\//.test(url)) shell.openExternal(url);
+    if (/^https?:\/\//.test(url)) shell.openExternal(url);
     return { action: 'deny' };
   });
   await mainWindow.loadURL(`http://127.0.0.1:${apiPort}`);
@@ -225,7 +220,6 @@ if (!hasLock) {
     try {
       configureDownloads();
       configureUpdates();
-      configureLocalServicesFolderPicker();
       await startApi();
       await createWindow();
     } catch (error) {

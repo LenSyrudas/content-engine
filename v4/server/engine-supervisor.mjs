@@ -36,10 +36,11 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
  */
 export function createEngineSupervisor({
   dataRoot, runtime, fetchImpl = (...args) => fetch(...args), spawnImpl = spawn,
-  readyTimeoutMs = 300000, pollMs = 500,
+  readyTimeoutMs = 300000, pollMs = 500, lowVram = process.env.CONTENT_ENGINE_LOW_VRAM === '1',
 }) {
   if (!dataRoot) throw new Error('createEngineSupervisor requires dataRoot.');
   if (!runtime) throw new Error('createEngineSupervisor requires a runtime.');
+  let lowVramMode = Boolean(lowVram);
   const v4Root = path.join(dataRoot, 'v4');
   const workspace = path.join(v4Root, 'engine', 'workspace');
   const inputDir = path.join(workspace, 'input');
@@ -90,8 +91,13 @@ export function createEngineSupervisor({
     return {
       running, starting, port, endpoint: port ? `http://127.0.0.1:${port}` : null,
       pid: child?.pid || null, logTail: log.slice(-4000), error: lastError || null,
-      inputDir, outputDir, tempDir, modelConfigPath, python,
+      inputDir, outputDir, tempDir, modelConfigPath, python, lowVram: lowVramMode,
     };
+  }
+
+  function setLowVram(enabled) {
+    lowVramMode = Boolean(enabled);
+    return lowVramMode;
   }
 
   async function endpointReady() {
@@ -104,7 +110,11 @@ export function createEngineSupervisor({
     }
   }
 
-  async function start() {
+  async function start(options = {}) {
+    if (typeof options?.lowVram === 'boolean' && options.lowVram !== lowVramMode) {
+      lowVramMode = options.lowVram;
+      if (running || child) await stop();
+    }
     if (running && child) return state();
     if (startingPromise) return startingPromise;
     startingPromise = (async () => {
@@ -121,6 +131,7 @@ export function createEngineSupervisor({
           '--input-directory', inputDir, '--output-directory', outputDir, '--temp-directory', tempDir,
           '--extra-model-paths-config', modelConfigPath,
           '--disable-auto-launch', '--disable-all-custom-nodes', '--dont-print-server',
+          ...(lowVramMode ? ['--lowvram'] : []),
         ];
         const launched = spawnImpl(python, args, {
           cwd: engineDir, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
@@ -212,5 +223,5 @@ export function createEngineSupervisor({
     return { promptId, record };
   }
 
-  return { start, stop, state, submitPrompt, waitForPrompt, runPrompt, endpointReady };
+  return { start, stop, state, setLowVram, submitPrompt, waitForPrompt, runPrompt, endpointReady };
 }

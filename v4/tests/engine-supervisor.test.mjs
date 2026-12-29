@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -73,6 +73,19 @@ test('engine supervisor boots the hidden engine on an app-owned loopback port, r
   const stopped = await supervisor.stop();
   assert.equal(stopped.running, false);
   assert.equal(stopped.port, null);
+
+  // Low-VRAM mode adds ComfyUI's --lowvram flag to the engine launch arguments.
+  let capturedArgs = null;
+  const lowVramSupervisor = createEngineSupervisor({
+    dataRoot: temporary, runtime, readyTimeoutMs: 30000, pollMs: 150,
+    spawnImpl: (command, args, options) => { capturedArgs = args; return spawn(command, args, options); },
+  });
+  t.after(() => lowVramSupervisor.stop().catch(() => {}));
+  const lowStart = await lowVramSupervisor.start({ lowVram: true });
+  assert.equal(lowStart.lowVram, true);
+  assert.ok(capturedArgs.includes('--lowvram'));
+  lowVramSupervisor.setLowVram(false);
+  assert.equal(lowVramSupervisor.state().lowVram, false);
 });
 
 test('supervisor refuses to start when the runtime verification fails', async (t) => {
