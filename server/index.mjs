@@ -1,6 +1,7 @@
 import express from 'express';
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
+import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { registerContentEngine } from './content-engine.mjs';
@@ -41,9 +42,14 @@ const contentEngine = await registerContentEngine(app, { dataRoot, engineRoot, p
 // future packages that bundle v4); older packaged apps without v4 keep running unchanged.
 const v4ManifestPath = path.join(engineRoot, 'v4', 'models.json');
 if (existsSync(v4ManifestPath)) {
+  // v4 data (ROCm runtime, models, projects) lives in a space-free folder: ROCm's offload-arch.exe
+  // fails on paths containing spaces, and the packaged desktop data dir contains "Content Engine".
+  // Default matches the proof/film CLIs (%LOCALAPPDATA%\ContentEngineV4 on Windows).
+  const defaultV4DataRoot = path.join(process.env.LOCALAPPDATA || path.join(homedir(), 'AppData', 'Local'), 'ContentEngineV4');
+  const v4DataRoot = process.env.CONTENT_ENGINE_V4_DATA_DIR ? path.resolve(process.env.CONTENT_ENGINE_V4_DATA_DIR) : defaultV4DataRoot;
   const { registerV4Routes } = await import('../v4/server/api.mjs');
   await registerV4Routes(app, {
-    dataRoot, engineRoot, python, manifestPath: v4ManifestPath,
+    dataRoot: v4DataRoot, engineRoot, python, manifestPath: v4ManifestPath,
     requirementsPath: path.join(engineRoot, 'v4', 'engine', 'requirements.txt'),
   });
 }

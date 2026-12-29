@@ -16,12 +16,8 @@ const env = {
   CONTENT_ENGINE_DESKTOP_SMOKE: '1',
   CONTENT_ENGINE_DESKTOP_DATA_DIR: path.join(testRoot, 'data'),
   CONTENT_ENGINE_DESKTOP_SMOKE_REPORT: report,
-  CONTENT_MACHINE_LLM_BASE_URL: '',
-  CONTENT_ENGINE_LOCAL_VOICE_BASE_URL: '',
 };
-for (const name of ['CONTENT_ENGINE_LOCAL_SERVICES_ROOT', 'CONTENT_ENGINE_DESKTOP_VIDEO_ARTIFACT', 'CONTENT_ENGINE_DESKTOP_SMOKE_SCREENSHOT']) {
-  if (env[name]) env[name] = path.resolve(root, env[name]);
-}
+if (env.CONTENT_ENGINE_DESKTOP_SMOKE_SCREENSHOT) env.CONTENT_ENGINE_DESKTOP_SMOKE_SCREENSHOT = path.resolve(root, env.CONTENT_ENGINE_DESKTOP_SMOKE_SCREENSHOT);
 delete env.ELECTRON_RUN_AS_NODE;
 
 const child = spawn(executable, process.argv[2] ? [] : ['.'], {
@@ -46,32 +42,14 @@ try {
   });
   if (code !== 0) throw new Error(`Desktop app exited with code ${code}.${output ? `\n${output}` : ''}`);
   const result = JSON.parse(readFileSync(report, 'utf8'));
-  if (!result.health?.ready || !result.hasContentEngine || result.hasEditor || !result.hasPrompt || result.title !== 'Content Engine') {
-    throw new Error(`Unexpected standalone desktop smoke result: ${JSON.stringify(result)}`);
+  if (!result.health?.ready || !result.hasPrompt || result.title !== 'Content Engine' || !result.v4RuntimeId || result.v4Packs?.length < 5) {
+    throw new Error(`Unexpected v4 desktop smoke result: ${JSON.stringify(result)}`);
   }
-  if (process.env.CONTENT_ENGINE_DESKTOP_CONTENT_SMOKE === '1' && (result.contentGeneration?.status !== 'completed' || result.contentGeneration?.agents !== 5 || result.contentGeneration?.videoBytes < 1000)) {
-    throw new Error(`Standalone content generation failed: ${JSON.stringify(result.contentGeneration)}`);
+  if (result.modelsPage?.packs?.length < 5 || !result.modelsPage?.hasRuntimeCard || !result.modelsPage?.hasRuntimeButton) {
+    throw new Error(`v4 Models page did not render: ${JSON.stringify(result.modelsPage)}`);
   }
-  if (process.env.CONTENT_ENGINE_DESKTOP_AUTONOMOUS_SMOKE === '1' && (!result.autonomousControls?.enabled || !result.autonomousControls?.blankDirection || !result.autonomousControls?.normalPromptPreserved || !result.autonomousControls?.creativeDelegation || !result.autonomousResultVisible || result.contentGeneration?.autonomy?.source !== 'Local intelligence' || result.contentGeneration?.autonomy?.concept?.prompt !== result.contentGeneration?.generatedPrompt || result.contentGeneration?.generatedPrompt?.length < 40 || result.contentGeneration?.studioApproval !== null || result.browserErrors?.length)) {
-    throw new Error(`Desktop autonomous creation failed: ${JSON.stringify(result)}`);
-  }
-  if (process.env.CONTENT_ENGINE_DESKTOP_COMFY_SMOKE === '1' && (!result.localCompute?.aiImagesEnabled || result.contentGeneration?.aiKeyframes < 1 || result.contentGeneration?.aiKeyframeProvider !== 'comfy')) {
-    throw new Error(`Desktop ComfyUI generation did not use the installed model: ${JSON.stringify(result)}`);
-  }
-  if (process.env.CONTENT_ENGINE_DESKTOP_VIDEO_SMOKE === '1') {
-    const shot = result.contentGeneration?.aiVideoShots?.[0];
-    if ((process.argv[2] && result.packaged !== true) || result.videoInstallation?.status !== 'ready' || result.videoInstallation?.files?.length !== 2 || result.localCompute?.videoMode !== 'ai-video' || result.contentGeneration?.status !== 'completed' || result.contentGeneration?.videoGenerationMode !== 'ComfyUI AI video' || result.contentGeneration?.aiVideoWarnings?.length || result.contentGeneration?.aiVideoShots?.length !== result.contentGeneration?.shots || shot?.provider !== 'ComfyUI' || shot?.model !== 'LTX Video 2B 0.9.5' || shot?.generationFrames !== 25 || result.contentGeneration?.videoBytes < 1000) {
-      throw new Error(`Desktop LTX generation did not use native AI video: ${JSON.stringify(result)}`);
-    }
-    if (Number(process.env.CONTENT_ENGINE_DESKTOP_SMOKE_DURATION || 8) > 1) {
-      const continued = result.contentGeneration?.aiVideoShots?.[1];
-      if (!continued?.referenceGuided || continued.referenceSource !== 'previous-shot-final-frame' || continued.referenceStrength !== 0.85 || !continued?.subjectAnchorGuided || continued.subjectAnchorSource !== 'first-shot-first-frame' || continued.subjectAnchorRole !== 'persistent-secondary-reference' || continued.subjectAnchorStrength !== 0.20 || continued.subjectAnchorMode !== 'separate-end-keyframe') throw new Error(`Desktop LTX continuity was not applied: ${JSON.stringify(result.contentGeneration.aiVideoShots)}`);
-      const continuity = result.contentGeneration?.continuity;
-      const report = result.contentGeneration?.continuityReport;
-      if (result.contentGeneration?.seamBlending || result.contentGeneration?.seamFrames !== 0 || continuity?.referenceStrength !== 0.85 || continuity?.subjectAnchorStrength !== 0.20 || continuity?.seamBlending || continuity?.seamFrames !== 0 || result.contentGeneration?.continuityReportStatus !== 200 || report?.schema !== 'content-engine/continuity-v1' || report?.subjectAnchorStrength !== 0.20 || report?.shots?.length !== result.contentGeneration?.shots || report?.shots?.some((item) => !item.temporal || item.temporal.analyzedPairs < 1) || report?.boundaries?.length !== result.contentGeneration?.shots - 1 || report?.boundaries?.some((item) => !item.temporalMotion)) throw new Error(`Desktop continuity report or clean-cut protection was not applied: ${JSON.stringify(result.contentGeneration)}`);
-    }
-  }
-  console.log(`Content Engine ${result.packaged ? 'packaged' : 'development'} launch passed with no editor dependency.${result.contentGeneration ? ` Five-agent generation passed: ${JSON.stringify(result.contentGeneration)}` : ''}`);
+  if (result.browserErrors?.length) throw new Error(`Desktop browser errors: ${JSON.stringify(result.browserErrors)}`);
+  console.log(`Content Engine v4 ${result.packaged ? 'packaged' : 'development'} launch passed: ${result.v4Packs.length} model packs, runtime ${result.v4RuntimeId}, no browser errors.`);
 } finally {
   clearTimeout(timeout);
   if (child.exitCode === null) {

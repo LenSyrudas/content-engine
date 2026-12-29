@@ -76,12 +76,14 @@ test('audio pipeline: fit speech, narration track, ducked mix and EBU R128 measu
   assert.deepEqual(mix.sources, ['music', 'narration', 'native']);
   assert.equal(mix.loudnessTargetLUFS, -14);
   assert.ok(Number.isFinite(mix.measuredIntegratedLUFS) && Number.isFinite(mix.measuredTruePeakDBTP));
+  assert.ok(Math.abs(mix.measuredIntegratedLUFS - (-14)) < 1.5, `two-pass loudness should land near -14 LUFS (got ${mix.measuredIntegratedLUFS})`);
   assert.ok(Math.abs((await probeDuration(ffmpeg, mixed)) - 2) < 0.08);
 
   const nativeOnly = path.join(dir, 'native-only.wav');
   const plain = await mixFilmAudio({ ffmpeg, outputPath: nativeOnly, durationSeconds: 2, nativePath: native, loudness: 'broadcast', workDir: dir });
   assert.equal(plain.ducking, false);
   assert.equal(plain.loudnessTargetLUFS, -23);
+  assert.ok(Math.abs(plain.measuredIntegratedLUFS - (-23)) < 1.5, `two-pass loudness should land near -23 LUFS (got ${plain.measuredIntegratedLUFS})`);
   assert.deepEqual(plain.sources, ['native']);
   await assert.rejects(mixFilmAudio({ ffmpeg, outputPath: mixed, durationSeconds: 2 }), /At least one audio source/);
 });

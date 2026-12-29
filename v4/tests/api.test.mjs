@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
@@ -171,6 +171,28 @@ test('v4 API exposes model store, licence/install jobs, runtime install and gene
   assert.equal(filmByIdJob.status, 'done');
   assert.equal(filmByIdJob.result.id, projectId);
   assert.equal(filmCalls[1].projectId, projectId);
+  // Delivery files and shot previews are served from inside the project folder only.
+  const deliveryDir = path.join(temporary, 'v4', 'projects', projectId, 'delivery');
+  await writeFile(path.join(deliveryDir, 'web.mp4'), 'FAKEVIDEO');
+  const videoResponse = await fetch(`${base}/api/v4/projects/${projectId}/delivery/web.mp4`);
+  assert.equal(videoResponse.status, 200);
+  assert.equal(await videoResponse.text(), 'FAKEVIDEO');
+  assert.equal((await getJson(`/api/v4/projects/${projectId}/delivery/poster.jpg`)).status, 404);
+  assert.equal((await getJson(`/api/v4/projects/${projectId}/delivery/..%2Fproject.json`)).status, 404);
+  const projectFile = path.join(temporary, 'v4', 'projects', projectId, 'project.json');
+  const stored = JSON.parse(await readFile(projectFile, 'utf8'));
+  stored.shots = { 'shot-01': { videoPath: path.join(temporary, 'v4', 'projects', projectId, 'renders', 'shot-01.mp4') } };
+  await writeFile(projectFile, JSON.stringify(stored, null, 2));
+  await writeFile(path.join(temporary, 'v4', 'projects', projectId, 'renders', 'shot-01.mp4'), 'SHOTCLIP');
+  const shotResponse = await fetch(`${base}/api/v4/projects/${projectId}/shots/shot-01/video`);
+  assert.equal(shotResponse.status, 200);
+  assert.equal(await shotResponse.text(), 'SHOTCLIP');
+  const outside = path.join(temporary, 'outside.mp4');
+  await writeFile(outside, 'OUTSIDE');
+  stored.shots['shot-02'] = { videoPath: outside };
+  await writeFile(projectFile, JSON.stringify(stored, null, 2));
+  assert.equal((await getJson(`/api/v4/projects/${projectId}/shots/shot-02/video`)).status, 404);
+
   const removed = await getJson(`/api/v4/projects/${projectId}`, { method: 'DELETE' });
   assert.equal(removed.body.removed, true);
   assert.equal((await getJson(`/api/v4/projects/${projectId}`)).status, 404);

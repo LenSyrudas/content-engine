@@ -12,7 +12,7 @@ export default class ErrorBoundary extends Component {
   }
 
   componentDidCatch(error, info) {
-    console.error('Studio render error:', error, info);
+    console.error('Content Engine render error:', error, info);
   }
 
   render() {
@@ -20,9 +20,9 @@ export default class ErrorBoundary extends Component {
     return (
       <div className="error-boundary-fallback" role="alert">
         <CircleAlert size={30} />
-        <h2>This studio view could not be displayed</h2>
-        <p>{this.state.error.message || 'An unexpected render error occurred.'} Your productions and checkpoints are saved on disk.</p>
-        <button className="primary-button" onClick={() => window.location.reload()}><RotateCcw size={16} /> Reload studio</button>
+        <h2>This view could not be displayed</h2>
+        <p>{this.state.error.message || 'An unexpected render error occurred.'} Your projects and model files are saved on disk.</p>
+        <button className="primary" onClick={() => window.location.reload()}><RotateCcw size={16} /> Reload app</button>
       </div>
     );
   }

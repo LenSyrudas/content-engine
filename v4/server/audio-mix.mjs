@@ -107,19 +107,28 @@ export async function buildNarrationTrack({ ffmpeg = findFfmpeg(), shots, narrat
   return { outputPath, duration };
 }
 
-export async function measureLoudness({ ffmpeg = findFfmpeg(), file, loudness = LOUDNESS_TARGETS.web }) {
+/** EBU R128 analysis pass (values used both for reporting and for the linear loudnorm pass). */
+export async function analyzeLoudness({ ffmpeg = findFfmpeg(), file, loudness = LOUDNESS_TARGETS.web }) {
   const result = await runProcess(ffmpeg, [
     '-hide_banner', '-nostats', '-i', file,
     '-af', `loudnorm=I=${loudness}:TP=-1.5:LRA=11:print_format=json`, '-f', 'null', '-',
   ]);
   const matches = [...result.stderr.matchAll(/\{\s*"input_i".*?\}/gs)];
-  if (result.code !== 0 || !matches.length) throw new Error(`Could not measure the final mix loudness: ${result.stderr.slice(-800)}`);
-  const measured = JSON.parse(matches[matches.length - 1][0]);
+  if (result.code !== 0 || !matches.length) throw new Error(`Could not measure the mix loudness: ${result.stderr.slice(-800)}`);
+  const raw = JSON.parse(matches[matches.length - 1][0]);
   return {
-    measuredIntegratedLUFS: Number(measured.input_i),
-    measuredTruePeakDBTP: Number(measured.input_tp),
-    measuredLoudnessRangeLU: Number(measured.input_lra),
-    measuredThresholdLUFS: Number(measured.input_thresh),
+    input_i: Number(raw.input_i), input_tp: Number(raw.input_tp), input_lra: Number(raw.input_lra),
+    input_thresh: Number(raw.input_thresh), target_offset: Number(raw.target_offset),
+  };
+}
+
+export async function measureLoudness({ ffmpeg = findFfmpeg(), file, loudness = LOUDNESS_TARGETS.web }) {
+  const measured = await analyzeLoudness({ ffmpeg, file, loudness });
+  return {
+    measuredIntegratedLUFS: measured.input_i,
+    measuredTruePeakDBTP: measured.input_tp,
+    measuredLoudnessRangeLU: measured.input_lra,
+    measuredThresholdLUFS: measured.input_thresh,
   };
 }
 
@@ -161,24 +170,52 @@ export async function mixFilmAudio({
     mixLabels.push('[native]');
   }
   const exactSamples = Math.round(duration * SAMPLE_RATE);
-  const normalize = loudness === 'none' ? 'anull' : `highpass=f=35,lowpass=f=16000,loudnorm=I=${target}:TP=-1.5:LRA=11`;
+  const tone = loudness === 'none' ? '' : 'highpass=f=35,lowpass=f=16000,';
   filters.push(
     `${mixLabels.join('')}amix=inputs=${mixLabels.length}:normalize=0,`
-    + `apad=whole_len=${exactSamples},atrim=end_sample=${exactSamples},${normalize},`
-    // loudnorm runs at 192 kHz internally: resample back to 48 kHz before applying sample counts.
+    + `apad=whole_len=${exactSamples},atrim=end_sample=${exactSamples},${tone}`
     + `aresample=${SAMPLE_RATE},apad=whole_len=${exactSamples},atrim=end_sample=${exactSamples}[out]`,
   );
   await mkdir(path.dirname(outputPath), { recursive: true });
-  const temporary = path.join(workDir || path.dirname(outputPath), `mixed-${path.basename(outputPath)}.rendering.wav`);
+  const work = workDir || path.dirname(outputPath);
+  await mkdir(work, { recursive: true });
+  const rawMix = path.join(work, `mixed-${path.basename(outputPath)}.raw.wav`);
+  const temporary = path.join(work, `mixed-${path.basename(outputPath)}.rendering.wav`);
   const args = ['-hide_banner', '-loglevel', 'error', '-y'];
   for (const source of sources) args.push('-i', source.path);
-  args.push('-filter_complex', filters.join(';'), '-map', '[out]', '-ar', String(SAMPLE_RATE), '-ac', '2', '-c:a', 'pcm_s24le', '-rf64', 'auto', temporary);
+  args.push('-filter_complex', filters.join(';'), '-map', '[out]', '-ar', String(SAMPLE_RATE), '-ac', '2', '-c:a', 'pcm_s24le', '-rf64', 'auto', rawMix);
   const result = await runProcess(ffmpeg, args);
   if (result.code !== 0) {
-    await rm(temporary, { force: true });
+    await rm(rawMix, { force: true });
     throw new Error(`Audio mixing failed: ${result.stderr.slice(-1400)}`);
   }
-  const measurement = loudness === 'none' ? null : await measureLoudness({ ffmpeg, file: temporary, loudness: target });
+  if (loudness === 'none') {
+    await rm(outputPath, { force: true });
+    await rename(rawMix, outputPath);
+    return {
+      outputPath, durationSeconds: duration, sampleRate: SAMPLE_RATE, sampleFormat: 'PCM 24-bit',
+      loudnessTargetLUFS: null, ducking: Boolean(ducking && musicPath && narrationPath), sources: sources.map((source) => source.kind),
+    };
+  }
+  // Two-pass loudness normalization: measure the raw mix, then let loudnorm apply linear gain so the
+  // finished PCM master actually lands on the requested EBU R128 target (single-pass dynamic mode
+  // can drift several dB on sparse mixes).
+  const analysis = await analyzeLoudness({ ffmpeg, file: rawMix, loudness: target });
+  const linear = [analysis.input_i, analysis.input_tp, analysis.input_lra, analysis.input_thresh, analysis.target_offset].every(Number.isFinite);
+  const normalize = linear
+    ? `loudnorm=I=${target}:TP=-1.5:LRA=11:measured_I=${analysis.input_i}:measured_TP=${analysis.input_tp}:measured_LRA=${analysis.input_lra}:measured_thresh=${analysis.input_thresh}:offset=${analysis.target_offset}:linear=true`
+    : `loudnorm=I=${target}:TP=-1.5:LRA=11`;
+  const secondPass = await runProcess(ffmpeg, [
+    '-hide_banner', '-loglevel', 'error', '-y', '-i', rawMix,
+    '-af', `${normalize},aresample=${SAMPLE_RATE},apad=whole_len=${exactSamples},atrim=end_sample=${exactSamples}`,
+    '-ar', String(SAMPLE_RATE), '-ac', '2', '-c:a', 'pcm_s24le', '-rf64', 'auto', temporary,
+  ]);
+  await rm(rawMix, { force: true });
+  if (secondPass.code !== 0) {
+    await rm(temporary, { force: true });
+    throw new Error(`Loudness normalization failed: ${secondPass.stderr.slice(-1200)}`);
+  }
+  const measurement = await measureLoudness({ ffmpeg, file: temporary, loudness: target });
   await rm(outputPath, { force: true });
   await rename(temporary, outputPath);
   return {

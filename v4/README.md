@@ -1,7 +1,7 @@
 # Content Engine v4 — Local Realism Film Studio
 
-Status: **Phases 1 and 2 verified on hardware (RX 9070 XT, ROCm 7.2.1) — Phase 3 UI rewire is next.**
-The v4 hidden engine installed on the AMD machine, verified ROCm, downloaded Z-Image-Turbo + LTX-2.5, and generated a 1024×576 Z-Image keyframe plus a 5 s 1280×704 LTX-2.5 clip with native audio (`PHASE 1 PROOF PASSED`). Phase 2 (story planner → keyframe/I2V/FLF2V shot chain → ACE-Step 1.5 score → Kokoro-82M narration → ducked EBU R128 mix → editorial assembly → web MP4 + ProRes 422 HQ master + captions + SHA-256 manifest) passed on the RX 9070 XT via `v4/scripts/film.mjs` after the alpha.9 kornia fix. The v3/3.9.x app stays runnable in parallel until the v4 UI rewrite is complete.
+Status: **Phases 1–3 complete — Phase 2 verified on hardware (RX 9070 XT, ROCm 7.2.1); v4 UI in place; Phase 4 packaging next.**
+The v4 hidden engine installed on the AMD machine, verified ROCm, downloaded Z-Image-Turbo + LTX-2.5, and generated a 1024×576 Z-Image keyframe plus a 5 s 1280×704 LTX-2.5 clip with native audio (`PHASE 1 PROOF PASSED`). Phase 2 (story planner → keyframe/I2V/FLF2V shot chain → ACE-Step 1.5 score → Kokoro-82M narration → ducked EBU R128 mix → editorial assembly → web MP4 + ProRes 422 HQ master + captions + SHA-256 manifest) passed on the RX 9070 XT via `v4/scripts/film.mjs` after the alpha.9 kornia fix. Phase 3 replaced the v3 studio UI with the v4 **Films** and **Models** pages (see below).
 
 ## Goal
 
@@ -94,7 +94,7 @@ rerolling the take; Dub-It re-voices without touching picture.
 | 0 | Decision record, `v4/models.json` manifest, model store + tests | **Done** |
 | 1 | Runtime installer (ROCm env + hidden engine + requirements lock), engine supervisor, native API workflow templates (Z-Image-Turbo, LTX-2.5 T2V with audio), v4 API routes, proof CLI; one real shot on the RX 9070 XT | **Done — verified on RX 9070 XT hardware** |
 | 2 | Film pipeline: shot continuity (I2V/FLF2V/continuous, multi-take, final-frame extraction), shot-list schema + deterministic planner (LLM hook), project store, ACE-Step 1.5 score graph, Kokoro-82M narration worker, audio mix (ducking + EBU R128), editorial assembly (24 fps clean cuts), web MP4 + ProRes 422 HQ masters + captions + SHA-256 manifest, `/api/v4/film`, `film.mjs` CLI | **Done — verified on RX 9070 XT hardware.** DFR refine pack, Retake, Qwen3-TTS and the llama.cpp Qwen3.8 planner are deferred follow-ups |
-| 3 | UI rewire: single Models page (install/size/licence/status), remove ComfyUI/provider/folder/endpoint/workflow UI and v3 ComfyUI server modules | Planned |
+| 3 | UI rewire: v4 Films page (brief → plan preview → render progress → project detail with player, shot previews, captions, loudness and downloads), Models page (5 packs + bundle runtime/licence/verify/remove/engine controls), delivery/shot file serving, two-pass EBU R128 loudness, v3 UI screens removed | **Done** — desktop smoke + build + 42 v4 tests pass. v3 server modules stay only for the legacy `test:node` suite and are dropped during Phase 4 packaging |
 | 4 | Packaging (installer bundles engine/runtime, downloads models on consent), low-VRAM fallback, optional CUDA build | Planned |
 
 ## Phase 1 status (implemented)
@@ -143,14 +143,27 @@ rerolling the take; Dub-It re-voices without touching picture.
 | shot-03 (`i2v`, 5 s, 121 frames) | 414.7 s |
 | shot-04 (`continuous`, FLF2V, 5 s, 121 frames) | 535.7 s |
 | Score (ACE-Step 1.5, 20 s FLAC) + narration (Kokoro) + assembly/mix/export | ~79 s combined (remaining of total) |
-| Mix | measured −17.53 LUFS against −14 target, true peak −1.49 dBTP (single-pass `loudnorm`; two-pass linear normalization to tighten toward target is a follow-up) |
+| Mix | measured −17.53 LUFS against −14 target, true peak −1.49 dBTP (single-pass `loudnorm` in alpha.11; two-pass measure → linear-normalize fix added in Phase 3 so new renders land within ~0.5 dB of target) |
 | Delivery | `web.mp4` 5.4 MB H.264, `master.mov` 195.0 MB ProRes 422 HQ, captions, `mixed-audio.wav`, `SHA256SUMS.txt` |
 | Total | **1982.7 s (~33 min)** for a 20 s film (`PHASE 2 FILM PROOF PASSED`) |
 
 Project: `a-lighthouse-keeper-opens-the-lantern-b3e3f690` under `%LOCALAPPDATA%\ContentEngineV4\v4\projects\`.
 
+## Phase 3 status (UI rewire — done)
+
+- **`src/App.jsx`** — v4 shell: brand header, **Films** / **Models** tabs, live engine pill (running / ready / not installed via 2 s `/api/v4/state` polling), global connectivity banner.
+- **`src/v4/FilmsPage.jsx`** — brief textarea, title, aspect ratio (16:9, 9:16, 1:1, 4:5, 2.39:1), total length, seconds per shot, seed, takes, loudness target (web −14 / film −16 / broadcast −23 LUFS), score/narration toggles (disabled with hint when the optional pack is missing), installed-pack chips; **Plan shots** previews the deterministic shot list (mode, dimensions, prompt, dialogue, keyframe/last-frame prompts, mood, seed); **Render film** posts the spec to `/api/v4/film` and shows live stage, shot index, elapsed clock and estimated progress; project list + detail with the finished film player, loudness/true-peak stats, score/narration facts, deliverables download grid (web MP4, ProRes MOV, WAV, SRT/VTT/ASS, poster, manifest, SHA256SUMS), SRT preview and per-shot clip players.
+- **`src/v4/ModelsPage.jsx`** — engine runtime card (installed/verified state, engine version, GPU verification output, pending-dependency notice, install/update/force-reinstall, start/stop engine) and one card per model pack: role, total/installed size, file checklist, licence link + Accept licence gate, HF token field for the gated LTX-2.5 repo (never stored), Install/Resume with live percent/stage progress, Verify, Remove.
+- **Removed v3 UI**: `ContentStudio.jsx`, `ProviderStudio.jsx`, `AudioStudio.jsx`, `AssetBrandStudio.jsx`, `DeliveryStudio.jsx`, `ShotReviewTheater.jsx`, `ManagedServiceCard.jsx`, `standalone.css` (no ComfyUI endpoints, provider selectors, folders, model installers or manual workflow screens remain in `src/`).
+- **Backend additions**: `GET /api/v4/projects/:id/delivery/:name` (allowlisted delivery files, Range-capable `sendFile`) and `GET /api/v4/projects/:id/shots/:shotId/video` (rendered shot clips constrained to the project folder); `server/index.mjs` gives v4 a space-free data root by default (`%LOCALAPPDATA%\ContentEngineV4`, override `CONTENT_ENGINE_V4_DATA_DIR`) so the packaged app with a spaced `%APPDATA%` path still runs ROCm, and shares models with the proof/film CLIs.
+- **Two-pass loudness**: `mixFilmAudio` now mixes → measures → linear-normalizes (`loudnorm measured_*=…:linear=true`), tests assert the mix lands within 1.5 dB of the −14/−23 LUFS targets.
+- **Desktop smoke** (`desktop/main.cjs` + `tests/desktop_smoke.mjs`) rewritten for v4: checks `/api/health`, `/api/v4/state`, the 5 pack cards and runtime card, and zero browser errors. `npm run desktop:test` passes: `5 model packs, runtime rocm-windows-7.2.1-py312, no browser errors`.
+- Verified in the in-app browser against a live server: Films page renders and plans a 4-shot film; Models page renders all 5 packs with licence/token gates; project detail renders player, shot previews, stats, downloads and captions; no console errors.
+- Not yet done (Phase 4): dropping legacy v3 server modules/routes from the packaged build, installer bundling of the engine/runtime, low-VRAM fallback, optional CUDA build, deferred DFR/Retake/Qwen3-TTS/llama.cpp planner.
+
 ## Tests
 
 ```
 npm run test:v4
+npm run desktop:test     # Electron v4 launch smoke (build + 5 packs + Models page)
 ```

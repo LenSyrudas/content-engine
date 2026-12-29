@@ -1,3 +1,4 @@
+import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import { createEngineRuntime, resolvePythonPath } from './engine-runtime.mjs';
 import { createEngineSupervisor } from './engine-supervisor.mjs';
@@ -319,6 +320,37 @@ export async function registerV4Routes(app, options) {
   app.delete('/api/v4/projects/:id', async (req, res) => {
     try { await projects.getProject(req.params.id); await projects.removeProject(req.params.id); res.json({ removed: true, id: req.params.id }); }
     catch (error) { res.status(error.message.includes('was not found') ? 404 : 400).json({ error: error.message }); }
+  });
+
+  // Delivery files (web MP4, ProRes master, audio, captions, poster, manifest) for the Films UI.
+  const deliveryFiles = new Set(['web.mp4', 'master.mov', 'mixed-audio.wav', 'captions.srt', 'captions.vtt', 'captions.ass', 'poster.jpg', 'delivery-manifest.json', 'SHA256SUMS.txt']);
+  app.get('/api/v4/projects/:id/delivery/:name', async (req, res) => {
+    try {
+      const project = await projects.getProject(req.params.id);
+      const name = String(req.params.name || '');
+      if (!deliveryFiles.has(name)) return res.status(404).json({ error: 'Unknown delivery file.' });
+      const file = path.join(projects.paths(project.id).deliveryDir, name);
+      const info = await stat(file).catch(() => null);
+      if (!info?.isFile()) return res.status(404).json({ error: 'This delivery file has not been generated yet.' });
+      res.sendFile(file);
+    } catch (error) {
+      res.status(error.message.includes('was not found') ? 404 : 400).json({ error: error.message });
+    }
+  });
+
+  // Rendered shot clip preview (inside the project folder only).
+  app.get('/api/v4/projects/:id/shots/:shotId/video', async (req, res) => {
+    try {
+      const project = await projects.getProject(req.params.id);
+      const paths = projects.paths(project.id);
+      const shot = project.shots?.[req.params.shotId];
+      const file = shot?.videoPath ? path.resolve(shot.videoPath) : null;
+      const info = file && file.startsWith(`${path.resolve(paths.root)}${path.sep}`) ? await stat(file).catch(() => null) : null;
+      if (!info?.isFile()) return res.status(404).json({ error: 'Shot clip has not been rendered yet.' });
+      res.sendFile(file);
+    } catch (error) {
+      res.status(error.message.includes('was not found') ? 404 : 400).json({ error: error.message });
+    }
   });
 
   // Full Phase 2 film pipeline: brief/spec/project → shots, score, narration, mix, web + ProRes masters.
