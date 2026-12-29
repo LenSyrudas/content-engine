@@ -129,7 +129,7 @@ rerolling the take; Dub-It re-voices without touching picture.
   node v4\scripts\film.mjs --install-runtime --install-models --accept-license
   node v4\scripts\film.mjs --brief "A lighthouse keeper opens the lantern room door at dusk." --seconds 20
   ```
-- Model manifest updates: `ace-step-1.5` now pins the ComfyUI split repack (4 files, ~9.5 GB, SHA-256 pinned); new optional `kokoro-82m` pack (~0.35 GB). Engine requirements add `kokoro-onnx`, `soundfile` and `imageio-ffmpeg` (bundled FFmpeg for mixing/assembly/delivery); the runtime records a requirements hash (`requirementsHash`) and installs changed requirements into an existing environment without redoing the ROCm wheels.
+- Model manifest updates: `ace-step-1.5` now pins the ComfyUI split repack (4 files, ~9.5 GB, SHA-256 pinned); new optional `kokoro-82m` pack (~0.35 GB). Engine requirements add `kokoro-onnx`, `soundfile` and `imageio-ffmpeg` (bundled FFmpeg for mixing/assembly/delivery), plus `kornia` (required at import time by `comfy_extras/nodes_post_processing.py`, which provides `ResizeImageMaskNode`) and the other official non-essential deps (`spandrel`, `pydantic`, `pydantic-settings`); the runtime records a requirements hash (`requirementsHash`) and installs changed requirements into an existing environment without redoing the ROCm wheels.
 - Tests: `npm run test:v4` (model store, runtime installer logic incl. incremental requirements, supervisor with a fake engine, workflow templates/rendering for Z-Image / LTX-2.5 T2V-I2V-FLF2V / ACE-Step, scene & sequence chaining, story planner, project store, narration worker protocol, real-FFmpeg audio mix + editorial delivery, full `runFilm` integration with fake engine, API routes).
 
 ## Tests

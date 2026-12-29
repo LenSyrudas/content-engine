@@ -28,6 +28,13 @@ comfy-kitchen==0.2.43
 requests
 simpleeval>=1.0.0
 blake3
+# ComfyUI "non-essential" deps that are actually required at import time by the node modules
+# we use: comfy_extras/nodes_post_processing.py (ResizeImageMaskNode) and nodes_latent.py import
+# kornia; nodes_upscale_model.py imports spandrel.
+kornia>=0.7.1
+spandrel
+pydantic~=2.0
+pydantic-settings~=2.0
 # Local narration worker (Kokoro-82M ONNX, CPU inference).
 kokoro-onnx==0.6.1
 soundfile==0.13.1
