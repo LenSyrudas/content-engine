@@ -56,8 +56,8 @@ test('v4 API exposes model store, licence/install jobs, runtime install and gene
   app.use(express.json());
   const lastFrameExtractor = async (_videoPath, outputPath) => { await mkdir(path.dirname(outputPath), { recursive: true }); const { writeFile } = await import('node:fs/promises'); await writeFile(outputPath, 'LAST'); return outputPath; };
   const filmCalls = [];
-  const fakeRunFilm = async ({ projectId, spec, projectStore, onStage, options }) => {
-    filmCalls.push({ projectId, spec: spec || null, options });
+  const fakeRunFilm = async ({ projectId, spec, projectStore, onStage, options, resume }) => {
+    filmCalls.push({ projectId, spec: spec || null, options, resume: Boolean(resume) });
     onStage?.({ stage: 'shots', message: 'fake film', shotIndex: 0 });
     const project = projectId ? await projectStore.getProject(projectId) : await projectStore.createProject(spec);
     return { ...project, status: 'done' };
@@ -147,6 +147,11 @@ test('v4 API exposes model store, licence/install jobs, runtime install and gene
   assert.deepEqual(planned.body.spec.shots.map((shot) => shot.mode), ['i2v', 'continuous', 'i2v']);
   assert.deepEqual([planned.body.spec.shots[0].width, planned.body.spec.shots[0].height], [704, 1280]);
   assert.equal((await postJson('/api/v4/story/plan', { brief: '' })).status, 400);
+  const dfrPlan = await postJson('/api/v4/story/plan', { brief: 'A keeper opens the door. He steps into the rain.', targetSeconds: 8, secondsPerShot: 4, continuity: 'continuous', quality: 'dfr48' });
+  assert.equal(dfrPlan.status, 200);
+  assert.equal(dfrPlan.body.spec.fps, 48);
+  assert.deepEqual(dfrPlan.body.spec.shots.map((shot) => shot.mode), ['i2v', 'continuous']);
+  assert.ok(dfrPlan.body.spec.shots.every((shot) => shot.quality === 'dfr48'));
 
   const created = await postJson('/api/v4/projects', { brief: 'A climber crosses a snow ridge at sunrise.', title: 'API Film', targetSeconds: 10, secondsPerShot: 5 });
   assert.equal(created.status, 201);
@@ -173,6 +178,13 @@ test('v4 API exposes model store, licence/install jobs, runtime install and gene
   assert.equal(filmByIdJob.status, 'done');
   assert.equal(filmByIdJob.result.id, projectId);
   assert.equal(filmCalls[1].projectId, projectId);
+  assert.equal(filmCalls[1].resume, false);
+  const resumedFilm = await postJson('/api/v4/film', { projectId, resume: true });
+  assert.equal(resumedFilm.status, 202);
+  const resumedJob = await waitJob(resumedFilm.body.job.id);
+  assert.equal(resumedJob.status, 'done');
+  assert.equal(filmCalls[2].resume, true);
+  assert.equal(filmCalls[2].projectId, projectId);
   // Delivery files and shot previews are served from inside the project folder only.
   const deliveryDir = path.join(temporary, 'v4', 'projects', projectId, 'delivery');
   await writeFile(path.join(deliveryDir, 'web.mp4'), 'FAKEVIDEO');

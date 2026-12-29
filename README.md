@@ -6,19 +6,20 @@ You write a brief; Content Engine plans the shots, renders keyframes and LTX-2.5
 audio, composes an original ACE-Step score, synthesizes Kokoro narration, mixes to EBU R128 loudness,
 and exports a web MP4, a ProRes 422 HQ master, captions and a SHA-256 delivery manifest.
 
-> Status: **v4.0.0-alpha.13** (prerelease). Phases 1–2 (film pipeline) and the packaged desktop app
-> are verified on an AMD RX 9070 XT (ROCm 7.2.1, Windows 11): the portable exe launches and runs on
-> hardware. Desktop smoke tests also pass on the build machine. The previous stable v3.9.13 release
-> remains on GitHub Releases.
+> Status: **v4.0.0-alpha.15** (prerelease). Phases 1–2 (film pipeline) and the packaged desktop app
+> are verified on an AMD RX 9070 XT (ROCm 7.2.1, Windows 11); alpha.15 adds the official LTX-2.5 DFR
+> high-quality pipeline (optional 48 fps temporal upscale) and resumable long-form rendering.
+> Desktop smoke tests also pass on the build machine. The previous stable v3.9.13 release remains on
+> GitHub Releases.
 
 ## Download & run (packaged app)
 
 Prebuilt Windows artifacts are attached to the latest v4 prerelease on
 [GitHub Releases](https://github.com/LenSyrudas/content-engine/releases):
 
-- **`ContentEngine-4.0.0-alpha.13.exe`** — portable app. Double-click; no install step.
-- **`ContentEngine-Setup-4.0.0-alpha.13.exe`** — NSIS installer (Start Menu / Desktop shortcut).
-- `SHA256SUMS-v4.0.0-alpha.13.txt` — checksums for both artifacts.
+- **`ContentEngine-4.0.0-alpha.15.exe`** — portable app. Double-click; no install step.
+- **`ContentEngine-Setup-4.0.0-alpha.15.exe`** — NSIS installer (Start Menu / Desktop shortcut).
+- `SHA256SUMS-v4.0.0-alpha.15.txt` — checksums for both artifacts.
 
 The app is unsigned (`Unknown Publisher` warning → More info → Run anyway). Both packages bundle
 the UI, the v4 local API, the hidden engine launcher and the bundled Python 3.12 base runtime
@@ -35,10 +36,29 @@ the UI, the v4 local API, the hidden engine launcher and the bundled Python 3.12
    - LTX-2.5 22B distilled INT8 ConvRot — video + native audio (~37.9 GB) — gated LTX-2.x licence
    - ACE-Step 1.5 Turbo — original score (~9.5 GB) — MIT
    - Kokoro-82M — narration (~0.35 GB) — Apache-2.0
-   - Optional LTX-2.5 refine pack (DFR upscalers/LoRA/duration head, ~8.7 GB) — future use
+   - Optional LTX-2.5 DFR quality pack (~1.9 GB): pixel-spatial detailing IC-LoRA (from the separate
+     gated `Lightricks/LTX-2.5-22b-IC-LoRA-Pixel-Spatial-Upscaler` repo — accept its terms too),
+     temporal ×2 upscaler, duration head and the bf16 high-fidelity VAE
 
 Then open **Films**, write a brief, **Plan shots**, review the shot list and **Render film**. A 20 s
-four-shot film takes roughly 30–35 minutes on an RX 9070 XT (about 8 min per 5 s 1280×704 shot).
+four-shot film takes roughly 30–35 minutes on an RX 9070 XT in Standard quality (about 8 min per 5 s
+1280×704 shot).
+
+### Higher quality clips & long-form content
+
+- **Clip quality** (Films → *Clip quality*): **Standard** = two-stage LTX-2.5 (fast); **High · DFR**
+  = official Diffusion Fidelity Rendering path — half-res stage 1 with generated detailing keyframes
+  (one per second), spatial ×2 stage 2 with the pixel-spatial upscaler IC-LoRA and half-res latent
+  guide; **High + smooth** adds the temporal ×2 stage (121 → 241 frames, 48 fps) with stage-2
+  keyframes pinned as guides and audio frozen. DFR needs the DFR quality pack and is used for `i2v`
+  and `continuous` shots (first/last-frame shots stay on the standard graph).
+- **Shot flow**: *Mixed* cuts & continuous (default), *Long take* (every shot after the first
+  continues from the previous final frame), or *Cuts* (fresh keyframe per shot).
+- **Long-form**: up to 60 shots / 5 minutes per film (planner raised from 24 to 60 shots), with
+  project.json checkpointed after every shot.
+- **Resume**: if a long render fails or is stopped, open the project and click **Resume render** —
+  finished shots (matched by a shot fingerprint), the score and narration are reused, and only the
+  remaining shots are rendered (or `POST /api/v4/film { projectId, resume: true }`).
 Finished projects live in `%LOCALAPPDATA%\ContentEngineV4\v4\projects\<id>\` with deliverables under
 `delivery\` (`web.mp4`, `master.mov`, `mixed-audio.wav`, `captions.srt/.vtt/.ass`, `poster.jpg`,
 `delivery-manifest.json`, `SHA256SUMS.txt`).
@@ -100,9 +120,9 @@ Node API server (server/index.mjs → v4/server/*)
 ## Development & tests
 
 ```powershell
-npm run test:v4        # 43 v4 tests: model store, runtime installer, supervisor, workflows, scene,
-                       # story/project, narration protocol, real-FFmpeg audio/assembly, runFilm,
-                       # v4-only server bootstrap, API routes
+npm run test:v4        # 47 v4 tests: model store, runtime installer, supervisor, workflows (incl. DFR),
+                       # scene/DFR/resume, story/project, narration protocol, real-FFmpeg audio/assembly,
+                       # runFilm + resume, v4-only server bootstrap, API routes
 npm run test:node      # legacy v3 integration suites + v4 tests
 npm run desktop:test   # build UI + Electron v4 smoke (5 packs, Models page, no browser errors)
 npm run desktop:pack   # unpacked Windows build in release\build-<version>-<pid>\win-unpacked
@@ -112,8 +132,8 @@ npm run desktop:dist   # portable .exe + NSIS setup in release\ (add CONTENT_ENG
 Packaged smoke test against the built artifacts:
 
 ```powershell
-node tests\desktop_smoke.mjs "release\ContentEngine-4.0.0-alpha.13.exe"
-node tests\desktop_smoke.mjs "release\build-4.0.0-alpha.13-<pid>\win-unpacked\Content Engine.exe"
+node tests\desktop_smoke.mjs "release\ContentEngine-4.0.0-alpha.15.exe"
+node tests\desktop_smoke.mjs "release\build-4.0.0-alpha.15-<pid>\win-unpacked\Content Engine.exe"
 ```
 
 Packaging notes: `electron-builder` bundles `dist/`, `server/index.mjs`, `v4/server`, v4 workflows

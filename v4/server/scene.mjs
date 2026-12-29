@@ -1,7 +1,8 @@
+import { existsSync } from 'node:fs';
 import { copyFile, mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { extractLastFrame } from './media.mjs';
-import { renderLtx25Flf2v, renderLtx25I2v, renderLtx25T2v, renderZImageTurbo } from './workflows.mjs';
+import { renderLtx25Dfr, renderLtx25Flf2v, renderLtx25I2v, renderLtx25T2v, renderZImageTurbo } from './workflows.mjs';
 
 export function outputFilesFromRecord(record) {
   const files = [];
@@ -52,6 +53,19 @@ async function importFrame({ engine, sourcePath, inputName }) {
   return inputName;
 }
 
+const SHOT_SIGNATURE_KEYS = [
+  'id', 'mode', 'prompt', 'negativePrompt', 'seconds', 'width', 'height', 'seed', 'takes', 'quality',
+  'keyframePrompt', 'firstFramePrompt', 'lastFramePrompt', 'firstFrameStrength', 'firstGuideStrength',
+  'lastGuideStrength', 'videoCfg', 'audioCfg', 'fps', 'cfg',
+];
+
+/** Stable fingerprint of everything that determines a shot render (used to resume long films). */
+export function shotSignature(shot) {
+  const value = {};
+  for (const key of SHOT_SIGNATURE_KEYS) value[key] = shot[key] ?? null;
+  return JSON.stringify(value);
+}
+
 /**
  * Generates one shot of a film:
  *   t2v        — LTX-2.5 text-to-video with native audio
@@ -67,8 +81,13 @@ export async function runShot({ supervisor, store, shot, previousFinalFrame = nu
   if (!['t2v', 'i2v', 'flf2v', 'continuous'].includes(mode)) throw new Error(`Unknown shot mode: ${mode}`);
   const continuousFlf2v = mode === 'continuous' && Boolean(shot.lastFramePrompt);
   const usesZImage = mode === 'i2v' || mode === 'flf2v' || continuousFlf2v;
+  const quality = String(shot.quality || 'standard');
+  if (!['standard', 'dfr', 'dfr48'].includes(quality)) throw new Error(`Unknown shot quality: ${quality}`);
+  const dfr = quality !== 'standard';
+  if (dfr && (mode === 'flf2v' || continuousFlf2v)) throw new Error('DFR quality is only supported for i2v shots and continuous shots without lastFramePrompt.');
   if (usesZImage && !(await store.packInstalled('z-image-turbo'))) throw new Error('Install the z-image-turbo model pack first.');
   if (!(await store.packInstalled('ltx-2.5'))) throw new Error('Install the ltx-2.5 model pack first.');
+  if (dfr && !(await store.packInstalled('ltx-2.5-refine'))) throw new Error('Install the ltx-2.5-refine DFR quality pack first (or choose standard quality).');
   if (mode === 'continuous' && !previousFinalFrame) throw new Error('A continuous shot requires the previous shot final frame.');
   if (mode === 'flf2v' && !shot.lastFramePrompt) throw new Error('An flf2v shot requires lastFramePrompt.');
   if (!String(shot.prompt || '').trim()) throw new Error('A prompt is required for the shot.');
@@ -129,7 +148,7 @@ export async function runShot({ supervisor, store, shot, previousFinalFrame = nu
   for (let take = 0; take < takes; take += 1) {
     const seed = baseSeed + take * 7919;
     const filenamePrefix = takes > 1 ? `${prefix}-t${take + 1}` : prefix;
-    onStage?.({ stage: 'shot', message: `Generating shot ${id}${takes > 1 ? ` (take ${take + 1}/${takes})` : ''} with LTX-2.5…`, take });
+    onStage?.({ stage: 'shot', message: `Generating shot ${id}${takes > 1 ? ` (take ${take + 1}/${takes})` : ''} with LTX-2.5${dfr ? (quality === 'dfr48' ? ' DFR + 48 fps temporal upscale' : ' DFR') : ''}…`, take });
     const started = Date.now();
     let rendered;
     if (mode === 't2v') {
@@ -140,13 +159,19 @@ export async function runShot({ supervisor, store, shot, previousFinalFrame = nu
         seed, filenamePrefix, videoCfg: shot.videoCfg, audioCfg: shot.audioCfg, fps: shot.fps,
         firstGuideStrength: shot.firstGuideStrength, lastGuideStrength: shot.lastGuideStrength,
       });
+    } else if (dfr) {
+      rendered = await renderLtx25Dfr({
+        prompt: shot.prompt, negativePrompt: shot.negativePrompt, imageName: firstImageName, width, height, seconds: shot.seconds,
+        seed, filenamePrefix, cfg: shot.cfg ?? 1, imageStrength: shot.firstFrameStrength ?? 1,
+        temporalUpscale: quality === 'dfr48',
+      });
     } else {
       rendered = await renderLtx25I2v({
         prompt: shot.prompt, negativePrompt: shot.negativePrompt, imageName: firstImageName, width, height, seconds: shot.seconds,
         seed, filenamePrefix, videoCfg: shot.videoCfg, audioCfg: shot.audioCfg, fps: shot.fps, firstFrameStrength: shot.firstFrameStrength,
       });
     }
-    const result = await supervisor.runPrompt(rendered.graph, { timeoutMs: Number(shot.timeoutMs || 30 * 60 * 1000) });
+    const result = await supervisor.runPrompt(rendered.graph, { timeoutMs: Number(shot.timeoutMs || 45 * 60 * 1000) });
     const files = outputFilesFromRecord(result.record);
     const videoFile = files.find(isVideoFile);
     let videoPath = null;
@@ -155,13 +180,18 @@ export async function runShot({ supervisor, store, shot, previousFinalFrame = nu
       videoPath = outputFilePath(engine.outputDir, videoFile);
       lastFramePath = await lastFrameExtractor(videoPath, path.join(framesDir, `${safeId}-take${take + 1}-last.png`), { python: engine.python || null });
     }
-    results.push({ take: take + 1, seed, promptId: result.promptId, files, videoPath, lastFramePath, width: rendered.outputWidth, height: rendered.outputHeight, frames: rendered.frames, ms: Date.now() - started });
+    results.push({
+      take: take + 1, seed, promptId: result.promptId, files, videoPath, lastFramePath,
+      width: rendered.outputWidth, height: rendered.outputHeight,
+      frames: rendered.outputFrames ?? rendered.frames, sourceFrames: rendered.frames,
+      fps: rendered.fps ?? shot.fps ?? 24, quality, ms: Date.now() - started,
+    });
   }
   const selected = results[0];
   return {
-    id, mode, keyframes, takes: results, selectedTake: 1, promptId: selected.promptId, files: selected.files,
+    id, mode, quality, signature: shotSignature(shot), keyframes, takes: results, selectedTake: 1, promptId: selected.promptId, files: selected.files,
     videoPath: selected.videoPath, finalFramePath: selected.lastFramePath, width: selected.width, height: selected.height,
-    frames: selected.frames, ms: selected.ms,
+    frames: selected.frames, fps: selected.fps, ms: selected.ms,
   };
 }
 
@@ -187,21 +217,57 @@ export async function runKeyframeToShot({ supervisor, store, keyframe, shot, onS
   };
 }
 
-export async function runSequence({ supervisor, store, shots, width = 1280, height = 704, frameDir = null, lastFrameExtractor, onStage }) {
+/**
+ * Renders shots in order. With `existing` (previous project.shots), shots whose stored result matches
+ * the current shot signature are reused as a contiguous prefix per continuity chain — long films can
+ * resume after a failure without re-rendering finished shots. `onShot` fires after every shot
+ * (fresh or reused) so callers can checkpoint the project.
+ */
+export async function runSequence({
+  supervisor, store, shots, width = 1280, height = 704, frameDir = null,
+  lastFrameExtractor, onStage, existing = null, onShot = null,
+}) {
   if (!Array.isArray(shots) || shots.length === 0) throw new Error('A sequence needs at least one shot.');
+  const extractor = lastFrameExtractor || extractLastFrame;
   const results = [];
   let previousFinalFrame = null;
+  let chainIntact = true;
   for (let index = 0; index < shots.length; index += 1) {
     const raw = shots[index] || {};
     const shot = { width, height, ...raw, id: raw.id || `shot-${index + 1}` };
     if (shot.mode === 'continuous' && index === 0) shot.mode = shot.lastFramePrompt ? 'flf2v' : 'i2v';
-    onStage?.({ stage: 'sequence', shotIndex: index, shotId: shot.id, message: `Shot ${index + 1}/${shots.length} (${shot.mode || 'i2v'})…` });
+    const signature = shotSignature(shot);
+    const stored = existing?.[shot.id];
+    const storedVideoOk = Boolean(stored?.signature === signature && stored.videoPath && existsSync(stored.videoPath));
+    if (storedVideoOk) {
+      const continuousBlocked = shot.mode === 'continuous' && (!chainIntact || !previousFinalFrame || !existsSync(previousFinalFrame));
+      if (!continuousBlocked) {
+        let finalFrame = stored.finalFramePath && existsSync(stored.finalFramePath) ? stored.finalFramePath : null;
+        if (!finalFrame) {
+          try {
+            const python = typeof supervisor.state === 'function' ? supervisor.state()?.python || null : null;
+            finalFrame = await extractor(stored.videoPath, path.join(path.dirname(stored.videoPath), `${safeSegment(shot.id)}-resume-last.png`), { python });
+          } catch { finalFrame = null; }
+        }
+        if (!(shot.mode === 'continuous' && !finalFrame)) {
+          const reused = { ...stored, signature, reused: true };
+          results.push(reused);
+          previousFinalFrame = finalFrame;
+          onStage?.({ stage: 'sequence', shotIndex: index, shotId: shot.id, reused: true, message: `Shot ${index + 1}/${shots.length} already rendered — reusing…` });
+          await onShot?.({ shot, result: reused, reused: true, index });
+          continue;
+        }
+      }
+    }
+    chainIntact = false;
+    onStage?.({ stage: 'sequence', shotIndex: index, shotId: shot.id, message: `Shot ${index + 1}/${shots.length} (${shot.mode || 'i2v'}${shot.quality && shot.quality !== 'standard' ? ` · ${shot.quality}` : ''})…` });
     const result = await runShot({
-      supervisor, store, shot, previousFinalFrame, frameDir, lastFrameExtractor,
+      supervisor, store, shot, previousFinalFrame, frameDir, lastFrameExtractor: extractor,
       onStage: (event) => onStage?.({ ...event, shotIndex: index, shotId: shot.id }),
     });
     results.push(result);
     previousFinalFrame = result.finalFramePath;
+    await onShot?.({ shot, result, reused: false, index });
   }
   return { shots: results, finalFramePath: previousFinalFrame };
 }

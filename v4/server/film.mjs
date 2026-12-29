@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { buildNarrationTrack, mixFilmAudio, probeDuration, trimNarrationText } from './audio-mix.mjs';
@@ -22,7 +23,7 @@ export function buildMusicTags(spec) {
  */
 export async function runFilm({
   supervisor, store, dataRoot, projectStore = null, projectId = null, spec = null,
-  options = {}, onStage, lastFrameExtractor, synthesizeNarrationImpl = defaultSynthesizeNarration,
+  options = {}, resume = false, onStage, lastFrameExtractor, synthesizeNarrationImpl = defaultSynthesizeNarration,
 }) {
   if (!dataRoot) throw new Error('runFilm requires dataRoot.');
   const projects = projectStore || createProjectStore({ dataRoot });
@@ -32,9 +33,17 @@ export async function runFilm({
   const film = project.spec;
   const width = film.shots[0].width;
   const height = film.shots[0].height;
+  const fps = Number(film.fps) || 24;
   const totalDuration = film.shots.reduce((sum, shot) => sum + Number(shot.seconds), 0);
-  let current = { ...project, status: 'generating', error: null };
+  const opts = { ...(project.options || {}), ...Object.fromEntries(Object.entries(options || {}).filter(([, value]) => value !== undefined)) };
+  const persistedOptions = {
+    loudness: opts.loudness || 'web', music: opts.music !== false, narration: opts.narration !== false,
+    ...(opts.bpm !== undefined ? { bpm: opts.bpm } : {}), ...(opts.ducking !== undefined ? { ducking: opts.ducking } : {}),
+  };
+  const existingShots = resume && project.shots ? { ...project.shots } : {};
+  let current = { ...project, status: 'generating', error: null, options: persistedOptions, shots: existingShots };
   const stage = (name, message, extra = {}) => onStage?.({ stage: name, message, ...extra });
+  const checkpoint = async () => { await projects.saveProject(id, current).catch(() => {}); };
 
   try {
     if (!(await store.packInstalled('ltx-2.5'))) throw new Error('Install the ltx-2.5 model pack first.');
@@ -43,26 +52,37 @@ export async function runFilm({
     await mkdir(paths.deliveryDir, { recursive: true });
     await supervisor.start();
     const engine = supervisor.state();
-    const ffmpeg = options.ffmpeg || findFfmpeg({ python: engine.python });
+    const ffmpeg = opts.ffmpeg || findFfmpeg({ python: engine.python });
     if (!ffmpeg) throw new Error('FFmpeg is not available. Update the engine runtime so the bundled imageio-ffmpeg binary is installed.');
 
-    stage('shots', `Rendering ${film.shots.length} shots (${totalDuration}s total)…`);
+    stage('shots', `Rendering ${film.shots.length} shots (${totalDuration}s total, ${fps} fps)${resume ? ' — resuming' : ''}…`);
     const sequence = await runSequence({
       supervisor, store, shots: film.shots, width, height,
       frameDir: path.join(paths.shotsDir, '_continuity'), lastFrameExtractor,
-      onStage: (event) => stage(event.stage === 'sequence' ? 'shots' : `shot:${event.stage}`, event.message || '', { shotId: event.shotId, shotIndex: event.shotIndex }),
+      existing: existingShots,
+      onShot: async ({ result }) => {
+        current = { ...current, shots: { ...(current.shots || {}), [result.id]: result } };
+        await checkpoint();
+      },
+      onStage: (event) => stage(event.stage === 'sequence' ? 'shots' : `shot:${event.stage}`, event.message || '', { shotId: event.shotId, shotIndex: event.shotIndex, reused: event.reused }),
     });
     const shotResults = Object.fromEntries(sequence.shots.map((shot) => [shot.id, shot]));
     current = { ...current, shots: shotResults };
 
     let musicPath = null;
     let musicInfo = null;
-    if (options.music !== false && (await store.packInstalled('ace-step-1.5'))) {
+    const previousMusic = resume && project.music?.path && existsSync(project.music.path) ? project.music : null;
+    if (opts.music !== false && previousMusic) {
+      stage('music', 'Reusing the previously composed score…');
+      musicPath = previousMusic.path;
+      musicInfo = previousMusic;
+      current = { ...current, music: musicInfo };
+    } else if (opts.music !== false && (await store.packInstalled('ace-step-1.5'))) {
       stage('music', 'Composing the original score with ACE-Step 1.5…');
-      const tags = options.musicTags || buildMusicTags(film);
-      const seconds = Math.max(5, Number(options.musicSeconds || Math.ceil(totalDuration)));
+      const tags = opts.musicTags || buildMusicTags(film);
+      const seconds = Math.max(5, Number(opts.musicSeconds || Math.ceil(totalDuration)));
       const rendered = await renderAceStepScore({
-        tags, lyrics: '', seconds, seed: Number(options.musicSeed ?? film.seed), bpm: Number(options.bpm || 90),
+        tags, lyrics: '', seconds, seed: Number(opts.musicSeed ?? film.seed), bpm: Number(opts.bpm || 90),
         filenamePrefix: `v4/${id}-score`,
       });
       const result = await supervisor.runPrompt(rendered.graph, { timeoutMs: 30 * 60 * 1000 });
@@ -72,6 +92,7 @@ export async function runFilm({
       musicPath = outputFilePath(engine.outputDir, audioFile);
       musicInfo = { promptId: result.promptId, tags, seconds, files, path: musicPath };
       current = { ...current, music: musicInfo };
+      await checkpoint();
     } else {
       stage('music', 'ACE-Step pack not installed; continuing without an original score.');
     }
@@ -82,7 +103,14 @@ export async function runFilm({
     const lines = film.shots
       .filter((shot) => String(shot.dialogue || '').trim())
       .map((shot) => ({ id: shot.id, text: String(shot.dialogue).trim(), voice: film.narration?.voice || 'marin', speed: 1 }));
-    if (options.narration !== false && lines.length && engine.python && (await store.packInstalled('kokoro-82m')) && film.narration?.enabled !== false) {
+    const previousNarration = resume && project.narration?.trackPath && existsSync(project.narration.trackPath) ? project.narration : null;
+    if (opts.narration !== false && previousNarration) {
+      stage('narration', 'Reusing the previously synthesized narration…');
+      narrationPath = previousNarration.trackPath;
+      Object.assign(spokenByShot, previousNarration.spokenByShot || {});
+      narrationSegments.push(...(previousNarration.segments || []));
+      current = { ...current, narration: previousNarration };
+    } else if (opts.narration !== false && lines.length && engine.python && (await store.packInstalled('kokoro-82m')) && film.narration?.enabled !== false) {
       stage('narration', `Synthesizing ${lines.length} narration line${lines.length > 1 ? 's' : ''} with Kokoro-82M…`);
       const synth = (items, take) => synthesizeNarrationImpl({
         python: engine.python, dataRoot, store,
@@ -111,15 +139,15 @@ export async function runFilm({
       narrationPath = path.join(paths.audioDir, 'narration-track.wav');
       await buildNarrationTrack({ ffmpeg, shots: film.shots, narrationByShot, totalDuration, outputPath: narrationPath, workDir: paths.audioDir });
       current = { ...current, narration: { segments: narrationSegments, spokenByShot, trackPath: narrationPath } };
-    } else if (lines.length && options.narration !== false) {
+    } else if (lines.length && opts.narration !== false) {
       stage('narration', 'Kokoro pack not installed; continuing without spoken narration.');
     }
 
-    stage('assembly', 'Assembling picture and native shot audio (24 fps clean cuts)…');
+    stage('assembly', `Assembling picture and native shot audio (${fps} fps clean cuts)…`);
     const picturePath = path.join(paths.rendersDir, 'picture.mp4');
     const nativeAudioPath = path.join(paths.audioDir, 'native-track.wav');
     await concatShots({
-      ffmpeg, width, height, fps: 24, picturePath, nativeAudioPath,
+      ffmpeg, width, height, fps, picturePath, nativeAudioPath,
       shots: film.shots.map((shot) => ({ id: shot.id, seconds: shot.seconds, videoPath: shotResults[shot.id]?.videoPath })),
     });
 
@@ -127,8 +155,8 @@ export async function runFilm({
     const mixedAudioPath = path.join(paths.audioDir, 'mixed-audio.wav');
     const mix = await mixFilmAudio({
       ffmpeg, outputPath: mixedAudioPath, durationSeconds: totalDuration, musicPath, narrationPath, nativePath: nativeAudioPath,
-      loudness: options.loudness || 'web', musicVolume: options.musicVolume, narrationVolume: options.narrationVolume,
-      nativeVolume: options.nativeVolume, ducking: options.ducking !== false, workDir: paths.audioDir,
+      loudness: opts.loudness || 'web', musicVolume: opts.musicVolume, narrationVolume: opts.narrationVolume,
+      nativeVolume: opts.nativeVolume, ducking: opts.ducking !== false, workDir: paths.audioDir,
     });
     current = { ...current, mix: { ...mix, nativeAudioPath, musicPath, narrationPath } };
 
@@ -136,9 +164,9 @@ export async function runFilm({
     const cues = buildCues({ shots: film.shots, spokenByShot });
     const delivery = await exportDeliverables({
       ffmpeg, picturePath, mixedAudioPath, cues, title: film.title, outputDir: paths.deliveryDir,
-      width, height, fps: 24, durationSeconds: totalDuration, loudness: mix, presets: options.presets || ['web', 'prores'],
+      width, height, fps, durationSeconds: totalDuration, loudness: mix, presets: opts.presets || ['web', 'prores'],
     });
-    current = { ...current, delivery: { ...delivery, durationSeconds: totalDuration, width, height }, status: 'done', error: null, completedAt: new Date().toISOString() };
+    current = { ...current, delivery: { ...delivery, durationSeconds: totalDuration, width, height, fps }, status: 'done', error: null, completedAt: new Date().toISOString() };
     await projects.saveProject(id, current);
     stage('done', 'Film complete.');
     return current;

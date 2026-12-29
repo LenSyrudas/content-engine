@@ -11,6 +11,8 @@ export const ASPECT_RATIOS = {
 };
 
 export const SHOT_MODES = ['t2v', 'i2v', 'flf2v', 'continuous'];
+export const QUALITY_MODES = ['standard', 'dfr', 'dfr48'];
+export const CONTINUITY_MODES = ['mixed', 'continuous', 'cuts'];
 
 const DEFAULT_STYLE = 'Photorealistic cinematic live-action film, dramatic natural lighting, shallow depth of field, 35mm lens, fine film grain';
 const BEAT_TEMPLATES = [
@@ -62,20 +64,26 @@ export function validateFilmSpec(input, defaults = {}) {
     if (!SHOT_MODES.includes(mode)) throw new Error(`Shot ${id} has unknown mode "${mode}". Use one of: ${SHOT_MODES.join(', ')}.`);
     if (mode === 'continuous' && index === 0) throw new Error('The first shot cannot use continuous mode.');
     const prompt = requiredText(raw.prompt, `shots[${index}].prompt`);
-    if (mode === 'flf2v' && !String(raw.lastFramePrompt ?? '').trim()) throw new Error(`Shot ${id} uses flf2v and requires lastFramePrompt.`);
+    const lastFramePrompt = String(raw.lastFramePrompt ?? '').trim();
+    if (mode === 'flf2v' && !lastFramePrompt) throw new Error(`Shot ${id} uses flf2v and requires lastFramePrompt.`);
+    const quality = String(raw.quality || defaults.quality || 'standard');
+    if (!QUALITY_MODES.includes(quality)) throw new Error(`Shot ${id} has unknown quality "${quality}". Use one of: ${QUALITY_MODES.join(', ')}.`);
+    if (quality !== 'standard' && (mode === 'flf2v' || (mode === 'continuous' && lastFramePrompt))) {
+      throw new Error(`Shot ${id}: DFR quality (${quality}) is only supported for i2v shots and continuous shots without lastFramePrompt; first/last-frame shots use the standard graph.`);
+    }
     const width = raw.width === undefined ? frameWidth : Number(raw.width);
     const height = raw.height === undefined ? frameHeight : Number(raw.height);
     if (!Number.isInteger(width) || !Number.isInteger(height) || width < 256 || height < 256 || width > 2048 || height > 2048 || width % 32 !== 0 || height % 32 !== 0) {
       throw new Error(`Shot ${id} width/height must be multiples of 32 between 256 and 2048.`);
     }
     return {
-      id, mode, prompt,
+      id, mode, prompt, quality,
       seconds: clampNumber(raw.seconds ?? 5, 1, 15, 5),
       width, height,
       seed: Math.trunc(clampNumber(raw.seed, -2147483648, 2147483647, baseSeed + index * 7919)),
       takes: Math.trunc(clampNumber(raw.takes, 1, 3, 1)),
       keyframePrompt: String(raw.firstFramePrompt ?? raw.keyframePrompt ?? '').trim(),
-      lastFramePrompt: String(raw.lastFramePrompt ?? '').trim(),
+      lastFramePrompt,
       negativePrompt: String(raw.negativePrompt ?? '').trim(),
       dialogue: String(raw.dialogue ?? '').trim(),
       sfx: String(raw.sfx ?? '').trim(),
@@ -92,7 +100,7 @@ export function validateFilmSpec(input, defaults = {}) {
     title: String(input.title || defaults.title || 'Untitled Film').trim(),
     style: String(input.style || defaults.style || DEFAULT_STYLE).trim(),
     aspectRatio,
-    fps: 24,
+    fps: shots.some((shot) => shot.quality === 'dfr48') ? 48 : 24,
     targetSeconds,
     seed: baseSeed,
     characters: normalizeNamed(input.characters, 'characters'),
@@ -160,14 +168,19 @@ export function parsePlannerJson(text) {
 export function planFilmDeterministic({
   brief, title, style = DEFAULT_STYLE, aspectRatio = '16:9', targetSeconds = 20, secondsPerShot = 5,
   seed = 42, characters = [], locations = [], takes = 1, shotCount = null,
+  continuity = 'mixed', quality = 'standard',
 }) {
   const sentences = splitBeats(brief);
   if (!sentences.length) throw new Error('A brief is required to plan a film.');
+  const continuityMode = String(continuity || 'mixed');
+  if (!CONTINUITY_MODES.includes(continuityMode)) throw new Error(`Unknown continuity "${continuityMode}". Use one of: ${CONTINUITY_MODES.join(', ')}.`);
+  const qualityMode = String(quality || 'standard');
+  if (!QUALITY_MODES.includes(qualityMode)) throw new Error(`Unknown quality "${qualityMode}". Use one of: ${QUALITY_MODES.join(', ')}.`);
   const shotSeconds = clampNumber(secondsPerShot, 1, 15, 5);
   const requestedShotCount = shotCount === null || shotCount === undefined
     ? Math.round(clampNumber(targetSeconds, 1, 900, 20) / shotSeconds)
     : Math.trunc(Number(shotCount));
-  const count = Math.trunc(clampNumber(Math.max(requestedShotCount, 1), 1, 24, 4));
+  const count = Math.trunc(clampNumber(Math.max(requestedShotCount, 1), 1, 60, 4));
   const charactersNorm = normalizeNamed(characters, 'characters');
   const locationsNorm = normalizeNamed(locations, 'locations');
   const shots = [];
@@ -180,11 +193,16 @@ export function planFilmDeterministic({
     const sfx = deriveSfx(sentence);
     const ambience = location ? `ambience of ${location.name}` : 'natural environmental ambience';
     const musicMood = index === 0 ? 'sparse atmospheric opening' : index === count - 1 ? 'gentle resolving cadence' : 'low sustained tension';
-    const mode = index === 0 || index % 2 === 0 ? 'i2v' : 'continuous';
+    const mode = continuityMode === 'continuous'
+      ? (index === 0 ? 'i2v' : 'continuous')
+      : continuityMode === 'cuts'
+        ? 'i2v'
+        : (index === 0 || index % 2 === 0 ? 'i2v' : 'continuous');
     const keyframePrompt = composeKeyframePrompt({ beat, style, characters: cast, location, index });
     shots.push({
       id: `shot-${String(index + 1).padStart(2, '0')}`,
       mode,
+      quality: qualityMode,
       seconds: shotSeconds,
       seed: Math.trunc(seed) + index * 7919,
       takes: Math.trunc(clampNumber(takes, 1, 3, 1)),
@@ -215,7 +233,7 @@ export async function planFilm(options = {}) {
     const response = await llm(prompt);
     const text = typeof response === 'string' ? response : response?.text;
     const parsed = parsePlannerJson(text);
-    const spec = validateFilmSpec(parsed, { title: rest.title, style: rest.style, aspectRatio: rest.aspectRatio, seed: rest.seed });
+    const spec = validateFilmSpec(parsed, { title: rest.title, style: rest.style, aspectRatio: rest.aspectRatio, seed: rest.seed, quality: rest.quality });
     return { ...spec, planner: 'llm' };
   } catch (error) {
     return { ...fallback(), plannerNote: `LLM planner unavailable, used deterministic plan: ${error.message}` };

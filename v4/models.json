@@ -136,7 +136,7 @@
       ]
     },
     "ltx-2.5-refine": {
-      "label": "LTX-2.5 DFR refinement files — detailing LoRA, spatial/temporal upscalers, duration head",
+      "label": "LTX-2.5 DFR quality pack — detailing IC-LoRA, temporal upscaler, duration head, high-fidelity VAE",
       "role": "video-refine",
       "required": false,
       "dependsOn": [
@@ -146,10 +146,17 @@
       "license": {
         "id": "LTX-2.x Community License",
         "url": "https://huggingface.co/Lightricks/LTX-2.5",
-        "requireAcceptance": true
+        "requireAcceptance": true,
+        "summary": "LTX-2.x Community Licence; accept the terms on both Lightricks repos (LTX-2.5 and LTX-2.5-22b-IC-LoRA-Pixel-Spatial-Upscaler) to download the detailing IC-LoRA."
       },
-      "alsoConsider": "Enables the official DFR pipeline (detailing + temporal 2x upscaling) for hero shots. Size-only verification for the same reason as ltx-2.5.",
+      "alsoConsider": "Enables the official DFR (Diffusion Fidelity Rendering) pipeline for high-quality hero shots: pixel-spatial detailing IC-LoRA (~327 MB, separate gated repo), temporal x2 upscaler (262 MB, 48 fps), duration head (3.8 MB) and the high-fidelity bf16 DiffVAE (1.47 GB). Size-only verification for gated files.",
       "files": [
+        {
+          "path": "loras/ltx-2.5-22b-ic-lora-pixel-spatial-upscaler-x2-1.0.safetensors",
+          "url": "https://huggingface.co/Lightricks/LTX-2.5-22b-IC-LoRA-Pixel-Spatial-Upscaler/resolve/main/ltx-2.5-22b-ic-lora-pixel-spatial-upscaler-x2-1.0.safetensors",
+          "bytes": 327322640,
+          "sha256": null
+        },
         {
           "path": "latent_upscale_models/ltx-2.5-latent-temporal-upscaler-x2-bf16-1.0.safetensors",
           "url": "https://huggingface.co/Lightricks/LTX-2.5/resolve/main/latent_upscale_models/ltx-2.5-latent-temporal-upscaler-x2-bf16-1.0.safetensors",
@@ -163,9 +170,9 @@
           "sha256": null
         },
         {
-          "path": "loras/ltx-2.5-22b-distilled-lora-450-bf16.safetensors",
-          "url": "https://huggingface.co/Lightricks/LTX-2.5/resolve/main/loras/ltx-2.5-22b-distilled-lora-450-bf16.safetensors",
-          "bytes": 8899889568,
+          "path": "vae/ltx-2.5-video-vae-bf16.safetensors",
+          "url": "https://huggingface.co/Lightricks/LTX-2.5/resolve/main/vae/ltx-2.5-video-vae-bf16.safetensors",
+          "bytes": 1472223346,
           "sha256": null
         }
       ]

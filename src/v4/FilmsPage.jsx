@@ -35,10 +35,11 @@ function estimateProgress(job, totalShots) {
   return 2;
 }
 
-function ProjectDetail({ project, captions, onDelete }) {
+function ProjectDetail({ project, captions, onDelete, onResume, resumeDisabled }) {
   const id = project.id;
   const spec = project.spec;
   const totalSeconds = spec.shots.reduce((sum, shot) => sum + Number(shot.seconds || 0), 0);
+  const missingShots = spec.shots.filter((shot) => !project.shots?.[shot.id]?.videoPath).length;
   const delivery = project.delivery;
   const manifestFiles = Object.fromEntries((delivery?.files || []).map((file) => [file.name, file]));
   const deliveryItems = delivery ? DELIVERY_ORDER.filter((name) => manifestFiles[name]
@@ -55,6 +56,9 @@ function ProjectDetail({ project, captions, onDelete }) {
         </div>
         <div className="detail-actions">
           <span className={`pill ${statusTone(project.status)}`}>{STATUS_LABELS[project.status] || project.status}</span>
+          {missingShots > 0 && onResume ? (
+            <button className="primary small" onClick={() => onResume(project)} disabled={resumeDisabled}><Play size={14} /> Resume render ({spec.shots.length - missingShots}/{spec.shots.length})</button>
+          ) : null}
           <button className="danger-ghost" onClick={() => onDelete(project)}><Trash2 size={15} /> Delete</button>
         </div>
       </div>
@@ -116,9 +120,11 @@ function ProjectDetail({ project, captions, onDelete }) {
                 <span className="shot-number">{String(index + 1).padStart(2, '0')}</span>
                 <strong>{shot.id}</strong>
                 <span className="tag">{MODE_LABELS[shot.mode] || shot.mode}</span>
+                {shot.quality && shot.quality !== 'standard' ? <span className="tag mode">{shot.quality === 'dfr48' ? 'DFR · 48 fps' : 'DFR high quality'}</span> : null}
                 <span className="tag">{shot.seconds} s</span>
-                {rendered?.width ? <span className="tag">{rendered.width}×{rendered.height} · {rendered.frames} frames</span> : null}
+                {rendered?.width ? <span className="tag">{rendered.width}×{rendered.height} · {rendered.frames} frames · {rendered.fps || spec.fps || 24} fps</span> : null}
                 {rendered?.ms ? <span className="tag"><Clock size={12} /> {formatDuration(rendered.ms / 1000)}</span> : null}
+                {rendered?.reused ? <span className="tag">reused</span> : null}
               </div>
               {hasClip ? (
                 <video className="shot-player" controls preload="metadata" src={`/api/v4/projects/${id}/shots/${shot.id}/video`} />
@@ -146,6 +152,8 @@ export default function FilmsPage({ state, projects, reloadProjects, refreshStat
   const [seed, setSeed] = useState(42);
   const [takes, setTakes] = useState(1);
   const [loudness, setLoudness] = useState('web');
+  const [quality, setQuality] = useState('standard');
+  const [continuity, setContinuity] = useState('mixed');
   const [musicEnabled, setMusicEnabled] = useState(true);
   const [narrationEnabled, setNarrationEnabled] = useState(true);
 
@@ -168,18 +176,21 @@ export default function FilmsPage({ state, projects, reloadProjects, refreshStat
   const ltxInstalled = packInstalled('ltx-2.5');
   const musicAvailable = packInstalled('ace-step-1.5');
   const narrationAvailable = packInstalled('kokoro-82m');
-  const canRender = runtimeInstalled && zImageInstalled && ltxInstalled;
+  const refineInstalled = packInstalled('ltx-2.5-refine');
+  const canRender = runtimeInstalled && zImageInstalled && ltxInstalled && (quality === 'standard' || refineInstalled);
   const missing = [
     !runtimeInstalled ? 'engine runtime' : null,
     !zImageInstalled ? 'Z-Image-Turbo (keyframes)' : null,
     !ltxInstalled ? 'LTX-2.5 (video + audio)' : null,
+    quality !== 'standard' && !refineInstalled ? 'LTX-2.5 DFR quality pack (High quality) or switch Quality to Standard' : null,
   ].filter(Boolean);
 
   const formBody = {
     brief, title: title.trim() || undefined, aspectRatio, targetSeconds: Number(targetSeconds),
     secondsPerShot: Number(secondsPerShot), seed: Number(seed), takes: Number(takes),
+    quality, continuity,
   };
-  const optionsKey = useMemo(() => JSON.stringify([brief, title, aspectRatio, targetSeconds, secondsPerShot, seed, takes]), [brief, title, aspectRatio, targetSeconds, secondsPerShot, seed, takes]);
+  const optionsKey = useMemo(() => JSON.stringify([brief, title, aspectRatio, targetSeconds, secondsPerShot, seed, takes, quality, continuity]), [brief, title, aspectRatio, targetSeconds, secondsPerShot, seed, takes, quality, continuity]);
   const planStale = Boolean(plan) && planKey !== optionsKey;
   const rendering = Boolean(activeJobId);
   const busy = planning || rendering;
@@ -274,6 +285,10 @@ export default function FilmsPage({ state, projects, reloadProjects, refreshStat
       }
       setPlanning(false);
     }
+    if (spec.shots.some((shot) => shot.quality && shot.quality !== 'standard') && !refineInstalled) {
+      setPlanError('This plan uses DFR high quality, which needs the ltx-2.5-refine DFR quality pack. Install it in Models or choose Standard quality.');
+      return;
+    }
     try {
       const { job: created } = await postJson('/api/v4/film', {
         spec,
@@ -286,6 +301,21 @@ export default function FilmsPage({ state, projects, reloadProjects, refreshStat
     } catch (error) {
       setFilmError(error.message);
     }
+  }
+
+  async function handleResume(project) {
+    if (busy) return;
+    setFilmError(null);
+    try {
+      const { job: created } = await postJson('/api/v4/film', {
+        projectId: project.id, resume: true,
+        options: { loudness: project.options?.loudness, music: project.options?.music, narration: project.options?.narration },
+      });
+      setJob(created);
+      setJobStartedAt(Date.now());
+      setNow(Date.now());
+      setActiveJobId(created.id);
+    } catch (error) { setFilmError(error.message); }
   }
 
   async function handleDelete(project) {
@@ -371,7 +401,26 @@ export default function FilmsPage({ state, projects, reloadProjects, refreshStat
                   <option value="broadcast">Broadcast · −23 LUFS</option>
                 </select>
               </label>
+              <label className="field">
+                <span>Clip quality</span>
+                <select value={quality} onChange={(event) => setQuality(event.target.value)}>
+                  <option value="standard">Standard · two-stage LTX-2.5 (24 fps)</option>
+                  <option value="dfr" disabled={!refineInstalled}>High · DFR detailing {refineInstalled ? '(24 fps)' : '— needs DFR quality pack'}</option>
+                  <option value="dfr48" disabled={!refineInstalled}>High + smooth · DFR + 48 fps {refineInstalled ? '' : '— needs DFR quality pack'}</option>
+                </select>
+              </label>
+              <label className="field">
+                <span>Shot flow</span>
+                <select value={continuity} onChange={(event) => setContinuity(event.target.value)}>
+                  <option value="mixed">Mixed · cuts &amp; continuous (default)</option>
+                  <option value="continuous">Long take · every shot continues from the last frame</option>
+                  <option value="cuts">Cuts · fresh keyframe for every shot</option>
+                </select>
+              </label>
             </div>
+            <p className="field-hint">
+              Up to 60 shots / 5 minutes per film. Standard shots take ≈7–9 min each on an RX 9070 XT; DFR high quality takes longer. Failed or interrupted films can be resumed from the project panel without re-rendering finished shots.
+            </p>
             <div className="toggle-row">
               <label className={`check ${!musicAvailable ? 'disabled' : ''}`} title={musicAvailable ? '' : 'Install ace-step-1.5 in Models'}>
                 <input type="checkbox" checked={musicEnabled && musicAvailable} disabled={!musicAvailable} onChange={(event) => setMusicEnabled(event.target.checked)} />
@@ -383,7 +432,7 @@ export default function FilmsPage({ state, projects, reloadProjects, refreshStat
               </label>
             </div>
             <div className="pack-chips">
-              {[['z-image-turbo', 'Z-Image-Turbo'], ['ltx-2.5', 'LTX-2.5'], ['ace-step-1.5', 'ACE-Step 1.5'], ['kokoro-82m', 'Kokoro-82M']].map(([id, label]) => (
+              {[['z-image-turbo', 'Z-Image-Turbo'], ['ltx-2.5', 'LTX-2.5'], ['ltx-2.5-refine', 'DFR quality pack'], ['ace-step-1.5', 'ACE-Step 1.5'], ['kokoro-82m', 'Kokoro-82M']].map(([id, label]) => (
                 <span key={id} className={`chip ${packInstalled(id) ? 'ok' : 'missing'}`}>{packInstalled(id) ? <CheckCircle2 size={12} /> : <AlertCircle size={12} />} {label}</span>
               ))}
             </div>
@@ -401,7 +450,8 @@ export default function FilmsPage({ state, projects, reloadProjects, refreshStat
             <div className="card plan-card">
               <div className="plan-head">
                 <h2><Clapperboard size={18} /> Shot plan</h2>
-                <span className="tag">{plan.shots.length} shots · {totalSeconds} s · {plan.aspectRatio}</span>
+                <span className="tag">{plan.shots.length} shots · {totalSeconds} s · {plan.aspectRatio} · {plan.fps || 24} fps</span>
+                <span className="tag">≈ {Math.round(plan.shots.length * (quality === 'standard' ? 7.5 : quality === 'dfr' ? 11 : 14))} min GPU</span>
                 {planStale ? <span className="pill warn">Options changed — re-plan or render to refresh</span> : null}
               </div>
               <ol className="plan-list">
@@ -410,6 +460,7 @@ export default function FilmsPage({ state, projects, reloadProjects, refreshStat
                     <div className="plan-shot-head">
                       <span className="shot-number">{String(index + 1).padStart(2, '0')}</span>
                       <span className="tag mode">{MODE_LABELS[shot.mode] || shot.mode}</span>
+                      {shot.quality && shot.quality !== 'standard' ? <span className="tag mode">{shot.quality === 'dfr48' ? 'DFR · 48 fps' : 'DFR high quality'}</span> : null}
                       <span className="tag">{shot.seconds} s</span>
                       <span className="tag">{shot.width}×{shot.height}</span>
                     </div>
@@ -467,7 +518,7 @@ export default function FilmsPage({ state, projects, reloadProjects, refreshStat
             )}
           </div>
 
-          {selected ? <ProjectDetail project={selected} captions={captions} onDelete={handleDelete} /> : null}
+          {selected ? <ProjectDetail project={selected} captions={captions} onDelete={handleDelete} onResume={handleResume} resumeDisabled={busy || !canRender} /> : null}
         </section>
       </div>
     </div>

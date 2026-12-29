@@ -147,6 +147,46 @@ export async function renderAceStepScore({
   };
 }
 
+const DFR_TEMPORAL_NODES = ['7', '41', '42', '43', '44', '45', '46', '47', '48', '49', '50', '51', '52', '53', '54', '55'];
+
+/**
+ * LTX-2.5 DFR (Diffusion Fidelity Rendering): half-res stage 1 with generated detailing keyframes,
+ * spatial x2 stage 2 with the pixel-spatial upscaler IC-LoRA + half-res latent guide, and an optional
+ * temporal x2 stage 3 (48 fps) with keyframes pinned as guides and audio frozen.
+ */
+export async function renderLtx25Dfr({
+  prompt, negativePrompt = 'blurry, low quality, distorted, static image, text, watermark',
+  imageName, width = 1280, height = 704, seconds = 5, seed = 42, filenamePrefix = 'v4/shot-dfr',
+  cfg = 1, fps = 24, imageStrength = 1, temporalUpscale = false,
+  videoVae = 'ltx-2.5-video-vae-bf16.safetensors',
+  loraName = 'ltx-2.5-22b-ic-lora-pixel-spatial-upscaler-x2-1.0.safetensors', loraStrength = 1,
+}) {
+  if (!String(prompt || '').trim()) throw new Error('A prompt is required for LTX-2.5 DFR.');
+  if (!String(imageName || '').trim()) throw new Error('An input image filename is required for LTX-2.5 DFR.');
+  if (!Number.isFinite(seconds) || seconds < 1 || seconds > 15) throw new Error('LTX-2.5 clip duration must be between 1 and 15 seconds.');
+  for (const [name, value] of [['width', width], ['height', height]]) {
+    if (!Number.isInteger(value) || value < 256 || value > 2048 || value % 64 !== 0) throw new Error(`LTX-2.5 DFR ${name} must be a multiple of 64 between 256 and 2048.`);
+  }
+  const frames = ltxFramesForSeconds(seconds, fps);
+  const template = await loadWorkflowTemplate('ltx-2.5-dfr');
+  const graph = substituteWorkflow(template, {
+    prompt: String(prompt), negative_prompt: String(negativePrompt), image_name: String(imageName),
+    width, height, latent_width: width / 2, latent_height: height / 2, frames, fps, fps2: fps * 2,
+    seed: Math.trunc(seed), cfg, image_strength: Math.min(1, Math.max(0, Number(imageStrength))),
+    output_fps: temporalUpscale ? fps * 2 : fps, filename_prefix: filenamePrefix,
+    video_vae: videoVae, lora_name: loraName, lora_strength: loraStrength,
+  });
+  if (!temporalUpscale) {
+    for (const id of DFR_TEMPORAL_NODES) delete graph[id];
+    graph['90'].inputs.samples = ['40', 2];
+  }
+  return {
+    graph, outputWidth: width, outputHeight: height, frames,
+    outputFrames: temporalUpscale ? frames * 2 - 1 : frames,
+    fps: temporalUpscale ? fps * 2 : fps, outputNodeId: '93', temporalUpscale,
+  };
+}
+
 export function workflowLinks(graph) {
   const links = [];
   for (const [id, node] of Object.entries(graph || {})) {

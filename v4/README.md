@@ -1,6 +1,6 @@
 # Content Engine v4 — Local Realism Film Studio
 
-Status: **Phases 1–4 complete — Phase 2 film pipeline and the packaged v4 desktop app verified on hardware (RX 9070 XT, ROCm 7.2.1).**
+Status: **Phases 1–4 complete + quality/long-form update (alpha.15) — Phase 2 film pipeline and the packaged v4 desktop app verified on hardware (RX 9070 XT, ROCm 7.2.1).**
 The v4 hidden engine installed on the AMD machine, verified ROCm, downloaded Z-Image-Turbo + LTX-2.5, and generated a 1024×576 Z-Image keyframe plus a 5 s 1280×704 LTX-2.5 clip with native audio (`PHASE 1 PROOF PASSED`). Phase 2 (story planner → keyframe/I2V/FLF2V shot chain → ACE-Step 1.5 score → Kokoro-82M narration → ducked EBU R128 mix → editorial assembly → web MP4 + ProRes 422 HQ master + captions + SHA-256 manifest) passed on the RX 9070 XT via `v4/scripts/film.mjs` after the alpha.9 kornia fix. Phase 3 replaced the v3 studio UI with the v4 **Films** and **Models** pages; Phase 4 adds the v4-only packaged server, slim installer bundling, low-VRAM mode and updated docs (see below).
 
 ## Goal
@@ -25,7 +25,7 @@ custom nodes, no hand-exported API workflows and no compatibility patching.
 | Role | Model / pack | Notes | Licence |
 |---|---|---|---|
 | Video + native audio | **LTX-2.5 22B distilled** (`ltx-2.5`) | T2V, I2V, FLF2V, A2V, Retake, Dub-It; 48 kHz stereo audio; 8n+1 frames at 24 fps; ConvRot INT8 lower-VRAM files from Lightricks/LTX-2.5. | LTX-2.x Community Licence (gated HF, free commercial under $10M revenue) |
-| DFR refinement (optional) | **LTX-2.5 refine** (`ltx-2.5-refine`) | Detailing LoRA (450), spatial x2 + temporal x2 upscalers, duration head — enables the official DFR hero-shot pipeline. | same |
+| DFR refinement (optional) | **LTX-2.5 DFR quality pack** (`ltx-2.5-refine`) | Pixel-spatial detailing IC-LoRA (327 MB, separate gated repo `Lightricks/LTX-2.5-22b-IC-LoRA-Pixel-Spatial-Upscaler`), temporal x2 upscaler (262 MB), duration head (3.8 MB), bf16 high-fidelity DiffVAE (1.47 GB) — enables the official DFR hero-shot pipeline (~1.9 GB). | same |
 | Keyframes & character sheets | **Z-Image-Turbo 6B** (`z-image-turbo`) | 8-step, Apache-2.0, top photorealism/skin detail; Comfy-Org repack (INT8 ConvRot DiT, FP8 text encoder, VAE). | Apache-2.0 |
 | Original score | **ACE-Step 1.5 Turbo** (`ace-step-1.5`) | 8-step 4.8 GB DiT + 1.7 B 5 Hz LM planner + VAE; MIT licence, explicit commercial-use grant for generated music; runs on AMD/CUDA/Intel. | MIT |
 | Narration | Kokoro-82M ONNX (already owned by the product) or Qwen3-TTS 1.7B | Kokoro stays for fast CPU narration; Qwen3-TTS (Apache-2.0) is the later upgrade for expressive/cloned dialogue. | Apache-2.0 |
@@ -171,6 +171,15 @@ Project: `a-lighthouse-keeper-opens-the-lantern-b3e3f690` under `%LOCALAPPDATA%\
 - **Tests**: new `v4/tests/server-v4-only.test.mjs` spawns the packaged-mode server and verifies health + v4 routes + 404 on legacy v3 routes; supervisor/API tests cover `--lowvram`. **43 v4 tests pass**; `npm run desktop:test` passes; packaged win-unpacked and portable builds both pass `tests/desktop_smoke.mjs`.
 - **On-hardware result**: the packaged portable app (`ContentEngine-4.0.0-alpha.13.exe`) works on the RX 9070 XT (user confirmation, 2026-12-29) — installer, manifest and bundled Python paths all resolve outside `app.asar` and the app shares the `%LOCALAPPDATA%\ContentEngineV4` runtime/models installed earlier.
 - **Not shipped**: CUDA runtime (optional future build), DFR refine workflow wiring, Retake, Qwen3-TTS, llama.cpp planner.
+
+## Phase 4.1 status (higher quality clips + long-form content — alpha.15)
+
+- **DFR high-quality pipeline**: `v4/engine/workflows/ltx-2.5-dfr.json` ports the official `video_ltx2_5_dfr_i2v` graph to a native API workflow: stage 1 at half resolution with `LTXVAddGeneratedKeyframes` (one detailing keyframe per second), stage 2 spatial ×2 with the pixel-spatial upscaler IC-LoRA (`LoraLoaderModelOnly`) + half-res `LTXVAddLatentGuide`, and an optional stage 3 temporal ×2 (121 → 241 frames, 24 → 48 fps) with `LTXVGeneratedKeyframesToGuides` (0.95), `LTXVFreezeLatent` audio and 5-step refinement. `renderLtx25Dfr({ temporalUpscale })` prunes stage 3 when not requested.
+- **Quality pack updated** (`ltx-2.5-refine`, now ~1.9 GB instead of 8.7 GB): contains the pixel-spatial detailing IC-LoRA (327 MB from the separate gated `Lightricks/LTX-2.5-22b-IC-LoRA-Pixel-Spatial-Upscaler` repo — accept its terms too), temporal x2 upscaler (262 MB), duration head (3.8 MB) and the high-fidelity bf16 DiffVAE (1.47 GB). The unused distilled LoRA 450 was removed.
+- **Quality modes** in FilmSpec/planner/UI: `standard` (two-stage LTX-2.5), `dfr` (DFR detailing + spatial ×2, 24 fps) and `dfr48` (DFR + temporal ×2, 48 fps). `validateFilmSpec` sets the film fps to 48 when any shot uses `dfr48`; DFR is allowed on `i2v` shots and `continuous` shots without `lastFramePrompt` (first/last-frame shots keep the standard graph). `runShot` requires the `ltx-2.5-refine` pack and routes to `renderLtx25Dfr`; assembly/delivery use the film fps.
+- **Long-form planning**: up to 60 shots / 300 s per film (planner count limit raised 24 → 60); new shot-flow option `continuity: mixed | continuous | cuts` (`continuous` = every shot after the first continues from the previous final frame, a single flowing long take; `cuts` = fresh keyframe per shot). UI adds Quality, Shot flow, time estimate (~7.5/11/14 min per shot for standard/DFR/DFR+48) and refreshes the plan preview.
+- **Resumable long renders**: `runSequence({ existing, onShot })` fingerprints each shot (`shotSignature`), reuses stored results whose video still exists and whose signature matches (continuous shots only while the preceding chain is intact), and falls back to re-extracting the previous final frame when needed. `runFilm({ resume })` checkpoints `project.json` after every shot, reuses previously composed score and narration tracks, and `POST /api/v4/film { projectId, resume: true }` resumes a failed/interrupted film; the project panel shows a **Resume render (done/total)** button. Options (loudness/music/narration) are persisted on the project and inherited by resume.
+- **Tests**: 47 v4 tests pass — adds DFR workflow/renderer assertions (both 24 fps and temporal 48 fps graphs, pruned stage 3), DFR shot routing + refine-pack gate, resume/reuse/re-extraction logic, long-form planner/continuity/quality validation and API `resume`/quality pass-through.
 
 ## Tests
 

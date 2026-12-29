@@ -1,0 +1,142 @@
+{
+  "1": {
+    "class_type": "UNETLoader",
+    "inputs": { "unet_name": "ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors", "weight_dtype": "default" }
+  },
+  "2": {
+    "class_type": "LoraLoaderModelOnly",
+    "inputs": { "model": ["1", 0], "lora_name": "{{lora_name}}", "strength_model": "{{lora_strength}}" }
+  },
+  "3": {
+    "class_type": "CLIPLoader",
+    "inputs": { "clip_name": "gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors", "type": "ltxv", "device": "default" }
+  },
+  "4": {
+    "class_type": "VAELoader",
+    "inputs": { "vae_name": "ltx-2.5-audio-vae-bf16.safetensors" }
+  },
+  "5": {
+    "class_type": "VAELoader",
+    "inputs": { "vae_name": "{{video_vae}}" }
+  },
+  "6": {
+    "class_type": "LatentUpscaleModelLoader",
+    "inputs": { "model_name": "ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors" }
+  },
+  "7": {
+    "class_type": "LatentUpscaleModelLoader",
+    "inputs": { "model_name": "ltx-2.5-latent-temporal-upscaler-x2-bf16-1.0.safetensors" }
+  },
+  "8": {
+    "class_type": "CLIPTextEncode",
+    "inputs": { "clip": ["3", 0], "text": "{{prompt}}" }
+  },
+  "9": {
+    "class_type": "CLIPTextEncode",
+    "inputs": { "clip": ["3", 0], "text": "{{negative_prompt}}" }
+  },
+  "10": {
+    "class_type": "LTXVConditioning",
+    "inputs": { "positive": ["8", 0], "negative": ["9", 0], "frame_rate": "{{fps}}" }
+  },
+  "11": {
+    "class_type": "LoadImage",
+    "inputs": { "image": "{{image_name}}" }
+  },
+  "12": {
+    "class_type": "ResizeImageMaskNode",
+    "inputs": { "input": ["11", 0], "resize_type": "scale dimensions", "resize_type.width": "{{width}}", "resize_type.height": "{{height}}", "resize_type.crop": "center", "scale_method": "lanczos" }
+  },
+  "13": {
+    "class_type": "ResizeImageMaskNode",
+    "inputs": { "input": ["12", 0], "resize_type": "scale by multiplier", "resize_type.multiplier": 0.25, "scale_method": "area" }
+  },
+  "14": {
+    "class_type": "LTXVPreprocess",
+    "inputs": { "image": ["13", 0], "img_compression": 18 }
+  },
+  "15": {
+    "class_type": "EmptyLTXVLatentVideo",
+    "inputs": { "width": "{{latent_width}}", "height": "{{latent_height}}", "length": "{{frames}}", "batch_size": 1 }
+  },
+  "16": {
+    "class_type": "LTXVImgToVideoInplace",
+    "inputs": { "vae": ["5", 0], "image": ["14", 0], "latent": ["15", 0], "strength": "{{image_strength}}", "bypass": false }
+  },
+  "17": {
+    "class_type": "LTXVEmptyLatentAudio",
+    "inputs": { "audio_vae": ["4", 0], "frames_number": "{{frames}}", "frame_rate": "{{fps}}", "batch_size": 1 }
+  },
+  "18": {
+    "class_type": "LTXVAddGeneratedKeyframes",
+    "inputs": { "positive": ["10", 0], "negative": ["10", 1], "vae": ["5", 0], "latent": ["16", 0], "interval_frames": 24, "frame_indices": "" }
+  },
+  "19": {
+    "class_type": "LTXVConcatAVLatent",
+    "inputs": { "video_latent": ["18", 2], "audio_latent": ["17", 0] }
+  },
+  "20": { "class_type": "RandomNoise", "inputs": { "noise_seed": "{{seed}}" } },
+  "21": { "class_type": "KSamplerSelect", "inputs": { "sampler_name": "euler" } },
+  "22": { "class_type": "ManualSigmas", "inputs": { "sigmas": "1.0, 0.99375, 0.9875, 0.98125, 0.975, 0.909375, 0.725, 0.421875, 0.0" } },
+  "23": { "class_type": "CFGGuider", "inputs": { "model": ["1", 0], "positive": ["18", 0], "negative": ["18", 1], "cfg": "{{cfg}}" } },
+  "24": { "class_type": "SamplerCustomAdvanced", "inputs": { "noise": ["20", 0], "guider": ["23", 0], "sampler": ["21", 0], "sigmas": ["22", 0], "latent_image": ["19", 0] } },
+  "25": { "class_type": "LTXVSeparateAVLatent", "inputs": { "av_latent": ["24", 0] } },
+  "26": {
+    "class_type": "LTXVSeparateGeneratedKeyframes",
+    "inputs": { "positive": ["18", 0], "negative": ["18", 1], "latent": ["25", 0], "keyframes_to_batch": false }
+  },
+  "27": { "class_type": "LTXVLatentUpsampler", "inputs": { "samples": ["26", 2], "upscale_model": ["6", 0], "vae": ["5", 0] } },
+  "28": { "class_type": "LTXVImgToVideoInplace", "inputs": { "vae": ["5", 0], "image": ["13", 0], "latent": ["27", 0], "strength": "{{image_strength}}", "bypass": false } },
+  "29": { "class_type": "LTXVLatentUpsampler", "inputs": { "samples": ["26", 3], "upscale_model": ["6", 0], "vae": ["5", 0] } },
+  "30": {
+    "class_type": "LTXVAddGeneratedKeyframes",
+    "inputs": { "positive": ["26", 0], "negative": ["26", 1], "vae": ["5", 0], "latent": ["28", 0], "keyframes": ["29", 0], "interval_frames": 24, "frame_indices": "" }
+  },
+  "31": {
+    "class_type": "LTXVAddLatentGuide",
+    "inputs": { "positive": ["30", 0], "negative": ["30", 1], "vae": ["5", 0], "latent": ["30", 2], "guiding_latent": ["26", 2], "latent_idx": 0, "strength": 1 }
+  },
+  "32": { "class_type": "LTXVConcatAVLatent", "inputs": { "video_latent": ["31", 2], "audio_latent": ["25", 1] } },
+  "33": { "class_type": "RandomNoise", "inputs": { "noise_seed": "{{seed}}" } },
+  "34": { "class_type": "CFGGuider", "inputs": { "model": ["2", 0], "positive": ["31", 0], "negative": ["31", 1], "cfg": "{{cfg}}" } },
+  "35": { "class_type": "KSamplerSelect", "inputs": { "sampler_name": "euler" } },
+  "36": { "class_type": "ManualSigmas", "inputs": { "sigmas": "0.909375, 0.725, 0.421875, 0.0" } },
+  "37": { "class_type": "SamplerCustomAdvanced", "inputs": { "noise": ["33", 0], "guider": ["34", 0], "sampler": ["35", 0], "sigmas": ["36", 0], "latent_image": ["32", 0] } },
+  "38": { "class_type": "LTXVSeparateAVLatent", "inputs": { "av_latent": ["37", 0] } },
+  "39": {
+    "class_type": "LTXVSeparateGeneratedKeyframes",
+    "inputs": { "positive": ["31", 0], "negative": ["31", 1], "latent": ["38", 0], "keyframes_to_batch": false }
+  },
+  "40": { "class_type": "LTXVCropGuides", "inputs": { "positive": ["39", 0], "negative": ["39", 1], "latent": ["39", 2] } },
+  "41": { "class_type": "LTXVLatentUpsampler", "inputs": { "samples": ["40", 2], "upscale_model": ["7", 0], "vae": ["5", 0] } },
+  "42": { "class_type": "LTXVImgToVideoInplace", "inputs": { "vae": ["5", 0], "image": ["13", 0], "latent": ["41", 0], "strength": "{{image_strength}}", "bypass": false } },
+  "43": {
+    "class_type": "LTXVGeneratedKeyframesToGuides",
+    "inputs": { "positive": ["40", 0], "negative": ["40", 1], "vae": ["5", 0], "latent": ["42", 0], "keyframes": ["39", 3], "strength": 0.95, "override_frame_indices": "" }
+  },
+  "44": {
+    "class_type": "LTXVAddGeneratedKeyframes",
+    "inputs": { "positive": ["43", 0], "negative": ["43", 1], "vae": ["5", 0], "latent": ["43", 2], "interval_frames": 24, "frame_indices": "" }
+  },
+  "45": { "class_type": "LTXVFreezeLatent", "inputs": { "latent": ["38", 1] } },
+  "46": { "class_type": "LTXVConcatAVLatent", "inputs": { "video_latent": ["44", 2], "audio_latent": ["45", 0] } },
+  "47": { "class_type": "LTXVConditioning", "inputs": { "positive": ["44", 0], "negative": ["44", 1], "frame_rate": "{{fps2}}" } },
+  "48": { "class_type": "CFGGuider", "inputs": { "model": ["2", 0], "positive": ["47", 0], "negative": ["47", 1], "cfg": "{{cfg}}" } },
+  "49": { "class_type": "RandomNoise", "inputs": { "noise_seed": "{{seed}}" } },
+  "50": { "class_type": "KSamplerSelect", "inputs": { "sampler_name": "euler" } },
+  "51": { "class_type": "ManualSigmas", "inputs": { "sigmas": "0.975, 0.909375, 0.725, 0.421875, 0.0" } },
+  "52": { "class_type": "SamplerCustomAdvanced", "inputs": { "noise": ["49", 0], "guider": ["48", 0], "sampler": ["50", 0], "sigmas": ["51", 0], "latent_image": ["46", 0] } },
+  "53": { "class_type": "LTXVSeparateAVLatent", "inputs": { "av_latent": ["52", 0] } },
+  "54": {
+    "class_type": "LTXVSeparateGeneratedKeyframes",
+    "inputs": { "positive": ["44", 0], "negative": ["44", 1], "latent": ["53", 0], "keyframes_to_batch": false }
+  },
+  "55": { "class_type": "LTXVCropGuides", "inputs": { "positive": ["54", 0], "negative": ["54", 1], "latent": ["54", 2] } },
+  "90": {
+    "class_type": "VAEDecodeTiled",
+    "inputs": { "samples": ["55", 2], "vae": ["5", 0], "tile_size": 512, "overlap": 64, "temporal_size": 64, "temporal_overlap": 8 }
+  },
+  "91": { "class_type": "LTXVAudioVAEDecode", "inputs": { "samples": ["38", 1], "audio_vae": ["4", 0] } },
+  "92": { "class_type": "CreateVideo", "inputs": { "images": ["90", 0], "audio": ["91", 0], "fps": "{{output_fps}}" } },
+  "93": { "class_type": "SaveVideo", "inputs": { "video": ["92", 0], "filename_prefix": "{{filename_prefix}}", "format": "auto", "codec": "auto" } }
+}

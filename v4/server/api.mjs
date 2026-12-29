@@ -28,6 +28,12 @@ export async function registerV4Routes(app, options) {
   const supervisor = options.supervisor || createEngineSupervisor({ dataRoot, runtime });
   const projects = options.projectStore || createProjectStore({ dataRoot });
   const runFilmImpl = options.runFilm || runFilm;
+  const planOptions = (body = {}) => ({
+    brief: String(body.brief || ''), title: body.title, style: body.style, aspectRatio: body.aspectRatio,
+    targetSeconds: body.targetSeconds, secondsPerShot: body.secondsPerShot, seed: body.seed, takes: body.takes,
+    shotCount: body.shotCount, characters: body.characters, locations: body.locations,
+    continuity: body.continuity, quality: body.quality,
+  });
 
   const jobs = new Map();
   let jobCounter = 0;
@@ -237,7 +243,7 @@ export async function registerV4Routes(app, options) {
     try {
       const shots = req.body?.shots;
       if (!Array.isArray(shots) || shots.length === 0) return res.status(400).json({ error: 'A sequence needs at least one shot.' });
-      if (shots.length > 12) return res.status(400).json({ error: 'A sequence can contain at most 12 shots per job.' });
+      if (shots.length > 60) return res.status(400).json({ error: 'A sequence can contain at most 60 shots per job.' });
       for (const shot of shots) {
         if (!shot || typeof shot !== 'object') return res.status(400).json({ error: 'Each shot must be an object.' });
         const mode = shot.mode || 'i2v';
@@ -292,12 +298,7 @@ export async function registerV4Routes(app, options) {
   app.post('/api/v4/story/plan', async (req, res) => {
     try {
       const body = req.body || {};
-      const planned = await planFilm({
-        brief: String(body.brief || ''),
-        title: body.title, style: body.style, aspectRatio: body.aspectRatio, targetSeconds: body.targetSeconds,
-        secondsPerShot: body.secondsPerShot, seed: body.seed, takes: body.takes, shotCount: body.shotCount,
-        characters: body.characters, locations: body.locations,
-      });
+      const planned = await planFilm(planOptions(body));
       res.json({ spec: planned });
     } catch (error) {
       res.status(400).json({ error: error.message });
@@ -313,11 +314,7 @@ export async function registerV4Routes(app, options) {
   app.post('/api/v4/projects', async (req, res) => {
     try {
       const body = req.body || {};
-      const spec = body.spec || await planFilm({
-        brief: String(body.brief || ''), title: body.title, style: body.style, aspectRatio: body.aspectRatio,
-        targetSeconds: body.targetSeconds, secondsPerShot: body.secondsPerShot, seed: body.seed, takes: body.takes,
-        shotCount: body.shotCount, characters: body.characters, locations: body.locations,
-      });
+      const spec = body.spec || await planFilm(planOptions(body));
       const project = await projects.createProject(spec, { id: body.id || null });
       res.status(201).json({ project });
     } catch (error) {
@@ -373,14 +370,11 @@ export async function registerV4Routes(app, options) {
       if (!body.projectId && !body.spec && !String(body.brief || '').trim()) return res.status(400).json({ error: 'Provide a brief, a spec, or an existing projectId.' });
       if (body.projectId) await projects.getProject(String(body.projectId));
       if (!(await store.packInstalled('ltx-2.5'))) return res.status(400).json({ error: 'Install the ltx-2.5 model pack first.' });
-      const spec = body.spec || (body.projectId ? null : await planFilm({
-        brief: String(body.brief || ''), title: body.title, style: body.style, aspectRatio: body.aspectRatio,
-        targetSeconds: body.targetSeconds, secondsPerShot: body.secondsPerShot, seed: body.seed, takes: body.takes,
-        shotCount: body.shotCount, characters: body.characters, locations: body.locations,
-      }));
-      const job = startJob('film', 'Generate film (shots → score → narration → mix → delivery)', async () => runFilmImpl({
+      const spec = body.spec || (body.projectId ? null : await planFilm(planOptions(body)));
+      const job = startJob('film', body.resume ? 'Resume film render' : 'Generate film (shots → score → narration → mix → delivery)', async () => runFilmImpl({
         supervisor, store, dataRoot, projectStore: projects,
         projectId: body.projectId ? String(body.projectId) : null, spec, options: body.options || {},
+        resume: Boolean(body.resume),
         lastFrameExtractor: options.lastFrameExtractor, synthesizeNarrationImpl: options.synthesizeNarrationImpl,
         onStage: (event) => { job.stage = event.stage; job.message = event.message || ''; job.percent = event.percent ?? job.percent; if (event.shotIndex !== undefined) job.shotIndex = event.shotIndex; },
       }));

@@ -36,6 +36,30 @@ test('planFilmDeterministic expands a one-sentence brief across the requested sh
   assert.deepEqual([spec.shots[0].width, spec.shots[0].height], ASPECT_RATIOS['16:9']);
 });
 
+test('planner supports long-form films, shot-flow modes and DFR quality', () => {
+  const long = planFilmDeterministic({ brief: 'A lone climber crosses a snow ridge at sunrise.', targetSeconds: 300, secondsPerShot: 5 });
+  assert.equal(long.shots.length, 60);
+  assert.equal(long.targetSeconds, 300);
+  assert.equal(long.fps, 24);
+
+  const continuous = planFilmDeterministic({ brief: 'A. B. C. D.', shotCount: 4, secondsPerShot: 4, continuity: 'continuous' });
+  assert.deepEqual(continuous.shots.map((shot) => shot.mode), ['i2v', 'continuous', 'continuous', 'continuous']);
+  const cuts = planFilmDeterministic({ brief: 'A. B. C. D.', shotCount: 4, secondsPerShot: 4, continuity: 'cuts' });
+  assert.deepEqual(cuts.shots.map((shot) => shot.mode), ['i2v', 'i2v', 'i2v', 'i2v']);
+
+  const dfr48 = planFilmDeterministic({ brief: 'A. B.', shotCount: 2, secondsPerShot: 5, quality: 'dfr48' });
+  assert.equal(dfr48.fps, 48);
+  assert.ok(dfr48.shots.every((shot) => shot.quality === 'dfr48'));
+  const dfr24 = planFilmDeterministic({ brief: 'A. B.', shotCount: 2, secondsPerShot: 5, quality: 'dfr' });
+  assert.equal(dfr24.fps, 24);
+  assert.ok(dfr24.shots.every((shot) => shot.quality === 'dfr'));
+
+  assert.throws(() => planFilmDeterministic({ brief: 'A.', continuity: 'bogus' }), /Unknown continuity/);
+  assert.throws(() => planFilmDeterministic({ brief: 'A.', quality: 'ultra' }), /Unknown quality/);
+  assert.throws(() => validateFilmSpec({ shots: [{ prompt: 'x', mode: 'flf2v', lastFramePrompt: 'y', quality: 'dfr' }] }), /only supported for i2v/);
+  assert.throws(() => validateFilmSpec({ shots: [{ prompt: 'x' }, { prompt: 'y', mode: 'continuous', lastFramePrompt: 'z', quality: 'dfr' }] }), /only supported for i2v/);
+});
+
 test('validateFilmSpec enforces the LTX shot rules', () => {
   const base = { title: 'Test', shots: [{ prompt: 'A shot', seconds: 5, mode: 'i2v' }] };
   const normalized = validateFilmSpec(base);

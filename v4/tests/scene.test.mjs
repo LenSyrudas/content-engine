@@ -27,7 +27,7 @@ async function createFakeEngine(t) {
   let videoCounter = 0;
   const supervisor = {
     start: async () => ({ running: true, inputDir, outputDir }),
-    state: () => ({ running: true, inputDir, outputDir }),
+    state: () => ({ running: true, inputDir, outputDir, python: 'python' }),
     runPrompt: async (graph) => {
       const inputImages = Object.values(graph).filter((node) => node.class_type === 'LoadImage').map((node) => node.inputs.image);
       for (const name of inputImages) assert.ok(existsSync(path.join(inputDir, name)), `input image ${name} must be copied into the engine input folder`);
@@ -36,8 +36,13 @@ async function createFakeEngine(t) {
         return { promptId: `key-${calls.length}`, record: { outputs: { '10': { images: [{ filename: 'keyframe_00001_.png', subfolder: 'v4', type: 'output' }] } } } };
       }
       videoCounter += 1;
-      const kind = graph['11']?.class_type === 'LTXVAddGuide' ? 'flf' : graph['8']?.class_type === 'LoadImage' ? 'i2v' : 't2v';
-      return { promptId: `${kind}-${videoCounter}`, record: { outputs: { [graph['25'] ? '25' : graph['32'] ? '32' : '29']: { images: [{ filename: `${kind}_0000${videoCounter}_.mp4`, subfolder: 'v4', type: 'output' }] } } } };
+      const outputId = Object.keys(graph).find((key) => graph[key].class_type === 'SaveVideo') || '29';
+      const kind = graph['18']?.class_type === 'LTXVAddGeneratedKeyframes' ? 'dfr'
+        : graph['11']?.class_type === 'LTXVAddGuide' ? 'flf'
+          : graph['8']?.class_type === 'LoadImage' ? 'i2v' : 't2v';
+      const filename = `${kind}_0000${videoCounter}_.mp4`;
+      await writeFile(path.join(outputDir, 'v4', filename), `VIDEO:${filename}`);
+      return { promptId: `${kind}-${videoCounter}`, record: { outputs: { [outputId]: { images: [{ filename, subfolder: 'v4', type: 'output' }] } } } };
     },
   };
   let extractorCounter = 0;
@@ -123,4 +128,63 @@ test('runShot rejects invalid mode requirements', async () => {
   const store = { packInstalled: async () => true };
   await assert.rejects(runShot({ supervisor: {}, store, shot: { mode: 'flf2v', prompt: 'x' } }), /requires lastFramePrompt/);
   await assert.rejects(runShot({ supervisor: {}, store, shot: { mode: 'continuous', prompt: 'x' } }), /requires the previous shot final frame/);
+});
+
+test('runShot renders DFR high-quality graphs (24 fps and 48 fps temporal) and requires the refine pack', async (t) => {
+  const { supervisor, calls, lastFrameExtractor } = await createFakeEngine(t);
+  let refineInstalled = false;
+  const store = { packInstalled: async (id) => (id === 'ltx-2.5-refine' ? refineInstalled : true) };
+  await assert.rejects(runShot({ supervisor, store, shot: { id: 'd', mode: 'i2v', quality: 'dfr', prompt: 'The keeper opens the door', seconds: 5 } }), /ltx-2\.5-refine DFR quality pack/);
+  await assert.rejects(runShot({ supervisor, store, shot: { id: 'd', mode: 'flf2v', quality: 'dfr', prompt: 'x', lastFramePrompt: 'y' } }), /only supported for i2v/);
+  refineInstalled = true;
+
+  const dfr48 = await runShot({ supervisor, store, lastFrameExtractor, shot: { id: 'd48', mode: 'i2v', quality: 'dfr48', prompt: 'The keeper opens the door', keyframePrompt: 'Keeper at the door', seconds: 5, seed: 4 } });
+  assert.equal(dfr48.quality, 'dfr48');
+  assert.equal(dfr48.fps, 48);
+  assert.equal(dfr48.frames, 241);
+  assert.ok(dfr48.files[0].filename.startsWith('dfr_'));
+  const temporalCall = calls.filter((call) => call.graph['93']?.class_type === 'SaveVideo').at(-1);
+  assert.equal(temporalCall.graph['43'].class_type, 'LTXVGeneratedKeyframesToGuides');
+  assert.equal(temporalCall.graph['44'].class_type, 'LTXVAddGeneratedKeyframes');
+  assert.equal(temporalCall.graph['90'].class_type, 'VAEDecodeTiled');
+  assert.deepEqual(temporalCall.graph['90'].inputs.samples, ['55', 2]);
+
+  const dfr24 = await runShot({ supervisor, store, lastFrameExtractor, shot: { id: 'd24', mode: 'i2v', quality: 'dfr', prompt: 'The beam sweeps past', seconds: 5, seed: 5 } });
+  assert.equal(dfr24.quality, 'dfr');
+  assert.equal(dfr24.fps, 24);
+  assert.equal(dfr24.frames, 121);
+  const spatialCall = calls.filter((call) => call.graph['93']?.class_type === 'SaveVideo').at(-1);
+  assert.equal(spatialCall.graph['41'], undefined, 'stage 3 is pruned when temporal upscale is off');
+  assert.deepEqual(spatialCall.graph['90'].inputs.samples, ['40', 2]);
+});
+
+test('runSequence resume reuses rendered shots and continues from the stored final frame', async (t) => {
+  const context = await createFakeEngine(t);
+  const store = { packInstalled: async () => true };
+  const shots = [
+    { id: 'one', mode: 'i2v', keyframePrompt: 'Lighthouse exterior', prompt: 'The beam sweeps through rain', seed: 1 },
+    { id: 'two', mode: 'continuous', prompt: 'The keeper climbs the stairs', seed: 2 },
+  ];
+  const first = await runSequence({ supervisor: context.supervisor, store, shots, lastFrameExtractor: context.lastFrameExtractor });
+  assert.equal(first.shots.length, 2);
+  assert.equal(context.calls.length, 3, 'keyframe + I2V for shot one, continuous I2V for shot two');
+  assert.equal(typeof first.shots[0].signature, 'string');
+
+  const existing = Object.fromEntries(first.shots.map((shot) => [shot.id, shot]));
+  const resumed = await runSequence({ supervisor: context.supervisor, store, shots, existing, lastFrameExtractor: context.lastFrameExtractor });
+  assert.equal(context.calls.length, 3, 'fully rendered project reuses every shot without touching the engine');
+  assert.deepEqual(resumed.shots.map((shot) => shot.reused), [true, true]);
+
+  const events = [];
+  const partial = await runSequence({ supervisor: context.supervisor, store, shots, existing: { one: first.shots[0] }, lastFrameExtractor: context.lastFrameExtractor, onShot: (event) => events.push({ id: event.result.id, reused: event.reused }) });
+  assert.equal(context.calls.length, 4, 'only the missing continuous shot is rendered');
+  assert.equal(partial.shots[0].reused, true);
+  assert.equal(partial.shots[1].reused, undefined);
+  assert.deepEqual(events, [{ id: 'one', reused: true }, { id: 'two', reused: false }]);
+  const [inputName] = context.calls[3].inputImages;
+  assert.equal(await readFile(path.join(context.inputDir, inputName), 'utf8'), 'LAST-FRAME:i2v_00001_.mp4', 'resumed continuous shot starts from the stored final frame');
+
+  const before = context.calls.length;
+  await runSequence({ supervisor: context.supervisor, store, shots: shots.map((shot) => (shot.id === 'one' ? { ...shot, prompt: 'changed prompt' } : shot)), existing, lastFrameExtractor: context.lastFrameExtractor });
+  assert.equal(context.calls.length, before + 3, 'changing shot one re-renders it and the continuous shot that depends on it');
 });

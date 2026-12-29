@@ -127,4 +127,17 @@ test('runFilm produces a finished film project end-to-end (shots, score, narrati
   assert.equal(prompts.filter((graph) => graph['10']?.class_type === 'SaveAudioAdvanced').length, 1);
   assert.equal(prompts.filter((graph) => ['32', '25', '29'].some((id) => graph[id]?.class_type === 'SaveVideo')).length, 2);
   assert.equal(prompts.some((graph) => graph['11']?.class_type === 'LTXVAddGuide'), true, 'the continuous shot uses the FLF2V graph');
+
+  // Resuming a finished project reuses every shot, the score and the narration without engine prompts.
+  const promptsBefore = prompts.length;
+  const resumed = await runFilm({
+    supervisor, store, dataRoot: temporary, projectId: project.id, resume: true,
+    options: { ffmpeg, loudness: 'web' },
+    lastFrameExtractor, synthesizeNarrationImpl,
+  });
+  assert.equal(resumed.status, 'done');
+  assert.equal(resumed.shots['shot-01'].reused, true);
+  assert.equal(resumed.shots['shot-02'].reused, true);
+  assert.equal(prompts.length, promptsBefore, 'resume must not re-run engine prompts for finished shots, score or narration');
+  assert.deepEqual(resumed.options, { loudness: 'web', music: true, narration: true });
 });
