@@ -6,21 +6,22 @@ You write a brief; Content Engine plans the shots, renders keyframes and LTX-2.5
 audio, composes an original ACE-Step score, synthesizes Kokoro narration, mixes to EBU R128 loudness,
 and exports a web MP4, a ProRes 422 HQ master, captions and a SHA-256 delivery manifest.
 
-> Status: **v4.0.0-alpha.16** (prerelease). Phases 1–2 (film pipeline) and the packaged desktop app
+> Status: **v4.0.0-alpha.17** (prerelease). Phases 1–2 (film pipeline) and the packaged desktop app
 > are verified on an AMD RX 9070 XT (ROCm 7.2.1, Windows 11); alpha.15 added the official LTX-2.5 DFR
 > high-quality pipeline (optional 48 fps temporal upscale) and resumable long-form rendering;
 > alpha.16 adds the **offline kit** (all models + runtime wheelhouse + engine source in one portable
-> folder for PCs without internet). Desktop smoke tests also pass on the build machine. The previous
-> stable v3.9.13 release remains on GitHub Releases.
+> folder for PCs without internet); alpha.17 fixes the deterministic story planner so every shot is a
+> distinct, progressive step in the scene. Desktop smoke tests also pass on the build machine. The
+> previous stable v3.9.13 release remains on GitHub Releases.
 
 ## Download & run (packaged app)
 
 Prebuilt Windows artifacts are attached to the latest v4 prerelease on
 [GitHub Releases](https://github.com/LenSyrudas/content-engine/releases):
 
-- **`ContentEngine-4.0.0-alpha.16.exe`** — portable app. Double-click; no install step.
-- **`ContentEngine-Setup-4.0.0-alpha.16.exe`** — NSIS installer (Start Menu / Desktop shortcut).
-- `SHA256SUMS-v4.0.0-alpha.16.txt` — checksums for both artifacts.
+- **`ContentEngine-4.0.0-alpha.17.exe`** — portable app. Double-click; no install step.
+- **`ContentEngine-Setup-4.0.0-alpha.17.exe`** — NSIS installer (Start Menu / Desktop shortcut).
+- `SHA256SUMS-v4.0.0-alpha.17.txt` — checksums for both artifacts.
 
 The app is unsigned (`Unknown Publisher` warning → More info → Run anyway). Both packages bundle
 the UI, the v4 local API, the hidden engine launcher and the bundled Python 3.12 base runtime
@@ -45,6 +46,16 @@ Then open **Films**, write a brief, **Plan shots**, review the shot list and **R
 four-shot film takes roughly 30–35 minutes on an RX 9070 XT in Standard quality (about 8 min per 5 s
 1280×704 shot).
 
+### Story planning — every shot is a different step in the scene
+
+The deterministic planner splits the brief into sentence **and clause** beats (compound actions like
+“…climbs the stairs, opens the lantern room door and whispers …” become three separate shots, with the
+subject carried over). One-sentence briefs are expanded through a progressive shot arc — establishing
+wide shot → approach → reach/pre-action → detail insert → **key action** (the original sentence) →
+reaction → aftermath/final wide shot — using the parsed subject, object and setting, instead of
+repeating the same sentence with a different camera label. Extra sentences are grouped into shots
+rather than dropped.
+
 ### Higher quality clips & long-form content
 
 - **Clip quality** (Films → *Clip quality*): **Standard** = two-stage LTX-2.5 (fast); **High · DFR**
@@ -66,7 +77,7 @@ four-shot film takes roughly 30–35 minutes on an RX 9070 XT in Standard qualit
 On the machine that already has the models/runtime installed (extract the source zip to get the script):
 
 ```powershell
-node v4\scripts\export-offline.mjs --out "E:\ContentEngineOffline" --packs all --exe "C:\path\to\ContentEngine-4.0.0-alpha.16.exe"
+node v4\scripts\export-offline.mjs --out "E:\ContentEngineOffline" --packs all --exe "C:\path\to\ContentEngine-4.0.0-alpha.17.exe"
 ```
 
 This produces one ready-to-copy folder (~66 GB, needs `E:` free space) containing:
@@ -149,7 +160,7 @@ Node API server (server/index.mjs → v4/server/*)
 ## Development & tests
 
 ```powershell
-npm run test:v4        # 51 v4 tests: model store, runtime installer, supervisor, workflows (incl. DFR),
+npm run test:v4        # 53 v4 tests: model store, runtime installer, supervisor, workflows (incl. DFR),
                        # scene/DFR/resume, story/project, narration protocol, real-FFmpeg audio/assembly,
                        # runFilm + resume, v4-only server bootstrap, API routes
 npm run test:node      # legacy v3 integration suites + v4 tests
@@ -161,8 +172,8 @@ npm run desktop:dist   # portable .exe + NSIS setup in release\ (add CONTENT_ENG
 Packaged smoke test against the built artifacts:
 
 ```powershell
-node tests\desktop_smoke.mjs "release\ContentEngine-4.0.0-alpha.16.exe"
-node tests\desktop_smoke.mjs "release\build-4.0.0-alpha.16-<pid>\win-unpacked\Content Engine.exe"
+node tests\desktop_smoke.mjs "release\ContentEngine-4.0.0-alpha.17.exe"
+node tests\desktop_smoke.mjs "release\build-4.0.0-alpha.17-<pid>\win-unpacked\Content Engine.exe"
 ```
 
 Packaging notes: `electron-builder` bundles `dist/`, `server/index.mjs`, `v4/server`, v4 workflows

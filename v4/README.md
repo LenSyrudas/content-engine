@@ -194,6 +194,16 @@ Project: `a-lighthouse-keeper-opens-the-lantern-b3e3f690` under `%LOCALAPPDATA%\
 - **Models UI**: an offline banner shows the bundle path, packs, wheelhouse and engine archive; pack cards show "Install from bundle" (no token field), and **Install all from offline bundle** installs every available pack sequentially with progress. Runtime install uses the bundle automatically.
 - **Tests**: `v4/tests/offline.test.mjs` covers detection/summary, model-store offline install (licence gate, checksum mismatch, missing file, no network), full mocked offline runtime install (wheelhouse, get-pip, local engine zip, zero fetch calls), and an end-to-end `export-offline.mjs` models-only export → offline model install. **51 v4 tests pass.**
 
+## Phase 4.3 status (progressive scene beats — alpha.17)
+
+- The deterministic planner (`v4/server/story.mjs`) no longer repeats the same sentence for every shot:
+  - `splitBeats` splits sentences into action clauses (commas/`then`/`and` before a verb, outside quotes) and carries the subject into verb-first follow-up clauses (e.g. "climbs the stairs, opens the door and whispers …" → three distinct shots).
+  - `parseBeatText` derives subject / verb / object / trailing setting phrase heuristically for beat descriptions.
+  - `expandBeatToShots` expands a single beat across N shots through a progressive arc (establishing wide → approach → reach → detail insert → key action → reaction → reverse consequence → aftermath/final wide, with additional angle/details templates for long expansions); the original sentence appears only in the key-action beat.
+  - `buildShotBeats` distributes shots across beats; if the brief has more sentences than shots they are grouped ("…, then …") instead of dropped; framing labels for single-beat shots follow position (establishing → wide/medium/close/reverse/low-angle → final wide).
+  - Dialogue is extracted per beat so spoken lines land on the beat that contains them; keyframe prompt joining no longer leaves double periods.
+- Tests: new planner tests for progressive arc stages (4 and 5 shots, unique beats, original action once), compound-action splitting with inherited subjects/dialogue, and sentence grouping; **53 v4 tests pass.**
+
 ## Tests
 
 ```

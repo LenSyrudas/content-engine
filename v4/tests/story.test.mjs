@@ -25,15 +25,46 @@ test('planFilmDeterministic turns a brief into a validated mixed cut/continuous 
   assert.equal(splitBeats(brief).length, 4);
 });
 
-test('planFilmDeterministic expands a one-sentence brief across the requested shot count', () => {
-  const spec = planFilmDeterministic({ brief: 'A lone climber crosses a snow ridge at sunrise.', targetSeconds: 20, secondsPerShot: 5 });
+test('planFilmDeterministic expands a one-sentence brief into distinct progressive scene steps', () => {
+  const brief = 'A lone climber crosses a snow ridge at sunrise.';
+  const spec = planFilmDeterministic({ brief, targetSeconds: 20, secondsPerShot: 5 });
   assert.equal(spec.shots.length, 4);
-  assert.match(spec.shots[0].prompt, /lone climber crosses a snow ridge/);
-  assert.match(spec.shots[1].prompt, /Wide shot continuing the action/);
-  assert.match(spec.shots[2].prompt, /Medium shot/);
-  assert.match(spec.shots[3].prompt, /Close-up detail shot/);
+  assert.match(spec.shots[0].keyframePrompt, /Establishing wide shot \(at sunrise\): A lone climber is seen approaching a snow ridge/);
+  assert.match(spec.shots[1].keyframePrompt, /Medium shot \(at sunrise\): A lone climber reaches a snow ridge/);
+  assert.match(spec.shots[2].keyframePrompt, /Key action: A lone climber crosses a snow ridge at sunrise/);
+  assert.match(spec.shots[3].keyframePrompt, /Reaction shot \(at sunrise\): A lone climber reacts in the moment after/);
+  assert.equal(new Set(spec.shots.map((shot) => shot.keyframePrompt)).size, 4, 'every shot must describe a different step');
+  assert.equal(spec.shots.filter((shot) => /crosses a snow ridge/.test(shot.prompt)).length, 1, 'the original action is not repeated in every shot');
   assert.equal(spec.aspectRatio, '16:9');
   assert.deepEqual([spec.shots[0].width, spec.shots[0].height], ASPECT_RATIOS['16:9']);
+  const five = planFilmDeterministic({ brief, shotCount: 5, secondsPerShot: 5 });
+  assert.equal(five.shots.length, 5);
+  assert.equal(new Set(five.shots.map((shot) => shot.keyframePrompt)).size, 5);
+  assert.match(five.shots[2].prompt, /Key action: A lone climber crosses a snow ridge at sunrise/);
+  assert.match(five.shots[3].prompt, /Reaction shot/);
+  assert.match(five.shots[4].prompt, /Final wide shot \(at sunrise\)/);
+});
+
+test('compound actions become separate beats with inherited subjects', () => {
+  const brief = 'The lighthouse keeper climbs the stairs, opens the lantern room door and whispers "The light must not die."';
+  const spec = planFilmDeterministic({ brief, shotCount: 3, secondsPerShot: 5 });
+  assert.equal(spec.shots.length, 3);
+  assert.match(spec.shots[0].keyframePrompt, /Establishing wide shot: The lighthouse keeper climbs the stairs/);
+  assert.match(spec.shots[1].keyframePrompt, /Wide shot: The lighthouse keeper opens the lantern room door/);
+  assert.match(spec.shots[2].keyframePrompt, /Final wide shot: The lighthouse keeper whispers "The light must not die\."/);
+  assert.equal(spec.shots[0].dialogue, '');
+  assert.equal(spec.shots[2].dialogue, 'The light must not die.');
+  assert.equal(spec.shots[1].dialogue, '');
+});
+
+test('more sentences than shots are grouped instead of dropped', () => {
+  const brief = 'One. Two. Three. Four. Five. Six.';
+  const spec = planFilmDeterministic({ brief, shotCount: 2, secondsPerShot: 5 });
+  assert.equal(spec.shots.length, 2);
+  const texts = spec.shots.map((shot) => shot.keyframePrompt.split('. Photorealistic')[0]);
+  assert.match(texts[0], /One, then two, then three\./);
+  assert.match(texts[1], /Four, then five, then six\./);
+  assert.notEqual(texts[0], texts[1]);
 });
 
 test('planner supports long-form films, shot-flow modes and DFR quality', () => {

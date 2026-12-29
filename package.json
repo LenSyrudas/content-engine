@@ -1,6 +1,6 @@
 {
   "name": "content-engine-studio",
-  "version": "4.0.0-alpha.16",
+  "version": "4.0.0-alpha.17",
   "private": true,
   "description": "Standalone five-agent cinematic content generation and studio delivery suite",
   "author": "Content Super Project",
