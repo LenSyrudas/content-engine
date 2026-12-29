@@ -133,6 +133,22 @@ rerolling the take; Dub-It re-voices without touching picture.
 - Tests: `npm run test:v4` (model store, runtime installer logic incl. incremental requirements, supervisor with a fake engine, workflow templates/rendering for Z-Image / LTX-2.5 T2V-I2V-FLF2V / ACE-Step, scene & sequence chaining, story planner, project store, narration worker protocol, real-FFmpeg audio mix + editorial delivery, full `runFilm` integration with fake engine, API routes).
 - On-hardware result: `node v4\scripts\film.mjs --brief "…" --seconds 20` passed on the RX 9070 XT (Phase 2 sign-off). Prerequisite fix: alpha.9 added `kornia` + official non-essential deps so `ResizeImageMaskNode` (in `nodes_post_processing.py`) loads.
 
+### Hardware baseline — Phase 2 film proof (RX 9070 XT 16GB, ROCm 7.2.1, Windows 11, driver 26.12.1)
+
+| Stage | Result |
+|---|---|
+| Plan | 4 shots, 20 s, 16:9, modes `i2v → continuous → i2v → continuous` |
+| shot-01 (`i2v`, 5 s, 121 frames, 1280×704) | 481.4 s |
+| shot-02 (`continuous`, FLF2V, 5 s, 121 frames) | 471.9 s |
+| shot-03 (`i2v`, 5 s, 121 frames) | 414.7 s |
+| shot-04 (`continuous`, FLF2V, 5 s, 121 frames) | 535.7 s |
+| Score (ACE-Step 1.5, 20 s FLAC) + narration (Kokoro) + assembly/mix/export | ~79 s combined (remaining of total) |
+| Mix | measured −17.53 LUFS against −14 target, true peak −1.49 dBTP (single-pass `loudnorm`; two-pass linear normalization to tighten toward target is a follow-up) |
+| Delivery | `web.mp4` 5.4 MB H.264, `master.mov` 195.0 MB ProRes 422 HQ, captions, `mixed-audio.wav`, `SHA256SUMS.txt` |
+| Total | **1982.7 s (~33 min)** for a 20 s film (`PHASE 2 FILM PROOF PASSED`) |
+
+Project: `a-lighthouse-keeper-opens-the-lantern-b3e3f690` under `%LOCALAPPDATA%\ContentEngineV4\v4\projects\`.
+
 ## Tests
 
 ```
