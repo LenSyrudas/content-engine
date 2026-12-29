@@ -1,7 +1,7 @@
 # Content Engine v4 — Local Realism Film Studio
 
-Status: **Phase 1 verified on hardware (RX 9070 XT, ROCm 7.2.1) — Phase 2 pipeline implemented, awaiting on-hardware film proof.**
-The v4 hidden engine installed on the AMD machine, verified ROCm, downloaded Z-Image-Turbo + LTX-2.5, and generated a 1024×576 Z-Image keyframe plus a 5 s 1280×704 LTX-2.5 clip with native audio (`PHASE 1 PROOF PASSED`). Phase 2 (shot continuity, story planner, ACE-Step score, Kokoro narration, editorial assembly, web/ProRes delivery) is implemented and covered by Node tests with a fake engine + real FFmpeg; the on-hardware film proof (`v4/scripts/film.mjs`) has not been run yet. The v3/3.9.x app stays runnable in parallel until the v4 UI rewrite is complete.
+Status: **Phases 1 and 2 verified on hardware (RX 9070 XT, ROCm 7.2.1) — Phase 3 UI rewire is next.**
+The v4 hidden engine installed on the AMD machine, verified ROCm, downloaded Z-Image-Turbo + LTX-2.5, and generated a 1024×576 Z-Image keyframe plus a 5 s 1280×704 LTX-2.5 clip with native audio (`PHASE 1 PROOF PASSED`). Phase 2 (story planner → keyframe/I2V/FLF2V shot chain → ACE-Step 1.5 score → Kokoro-82M narration → ducked EBU R128 mix → editorial assembly → web MP4 + ProRes 422 HQ master + captions + SHA-256 manifest) passed on the RX 9070 XT via `v4/scripts/film.mjs` after the alpha.9 kornia fix. The v3/3.9.x app stays runnable in parallel until the v4 UI rewrite is complete.
 
 ## Goal
 
@@ -93,7 +93,7 @@ rerolling the take; Dub-It re-voices without touching picture.
 |---|---|---|
 | 0 | Decision record, `v4/models.json` manifest, model store + tests | **Done** |
 | 1 | Runtime installer (ROCm env + hidden engine + requirements lock), engine supervisor, native API workflow templates (Z-Image-Turbo, LTX-2.5 T2V with audio), v4 API routes, proof CLI; one real shot on the RX 9070 XT | **Done — verified on RX 9070 XT hardware** |
-| 2 | Film pipeline: shot continuity (I2V/FLF2V/continuous, multi-take, final-frame extraction), shot-list schema + deterministic planner (LLM hook), project store, ACE-Step 1.5 score graph, Kokoro-82M narration worker, audio mix (ducking + EBU R128), editorial assembly (24 fps clean cuts), web MP4 + ProRes 422 HQ masters + captions + SHA-256 manifest, `/api/v4/film`, `film.mjs` CLI | **Implemented + tested with fake engine/real FFmpeg; awaiting on-hardware film proof.** DFR refine pack, Retake, Qwen3-TTS and the llama.cpp Qwen3.8 planner remain planned |
+| 2 | Film pipeline: shot continuity (I2V/FLF2V/continuous, multi-take, final-frame extraction), shot-list schema + deterministic planner (LLM hook), project store, ACE-Step 1.5 score graph, Kokoro-82M narration worker, audio mix (ducking + EBU R128), editorial assembly (24 fps clean cuts), web MP4 + ProRes 422 HQ masters + captions + SHA-256 manifest, `/api/v4/film`, `film.mjs` CLI | **Done — verified on RX 9070 XT hardware.** DFR refine pack, Retake, Qwen3-TTS and the llama.cpp Qwen3.8 planner are deferred follow-ups |
 | 3 | UI rewire: single Models page (install/size/licence/status), remove ComfyUI/provider/folder/endpoint/workflow UI and v3 ComfyUI server modules | Planned |
 | 4 | Packaging (installer bundles engine/runtime, downloads models on consent), low-VRAM fallback, optional CUDA build | Planned |
 
@@ -131,6 +131,7 @@ rerolling the take; Dub-It re-voices without touching picture.
   ```
 - Model manifest updates: `ace-step-1.5` now pins the ComfyUI split repack (4 files, ~9.5 GB, SHA-256 pinned); new optional `kokoro-82m` pack (~0.35 GB). Engine requirements add `kokoro-onnx`, `soundfile` and `imageio-ffmpeg` (bundled FFmpeg for mixing/assembly/delivery), plus `kornia` (required at import time by `comfy_extras/nodes_post_processing.py`, which provides `ResizeImageMaskNode`) and the other official non-essential deps (`spandrel`, `pydantic`, `pydantic-settings`); the runtime records a requirements hash (`requirementsHash`) and installs changed requirements into an existing environment without redoing the ROCm wheels.
 - Tests: `npm run test:v4` (model store, runtime installer logic incl. incremental requirements, supervisor with a fake engine, workflow templates/rendering for Z-Image / LTX-2.5 T2V-I2V-FLF2V / ACE-Step, scene & sequence chaining, story planner, project store, narration worker protocol, real-FFmpeg audio mix + editorial delivery, full `runFilm` integration with fake engine, API routes).
+- On-hardware result: `node v4\scripts\film.mjs --brief "…" --seconds 20` passed on the RX 9070 XT (Phase 2 sign-off). Prerequisite fix: alpha.9 added `kornia` + official non-essential deps so `ResizeImageMaskNode` (in `nodes_post_processing.py`) loads.
 
 ## Tests
 
