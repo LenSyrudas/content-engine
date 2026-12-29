@@ -5,6 +5,7 @@ import path from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
+import { detectOfflineDir, offlineSummary, readOfflineBundle } from './offline.mjs';
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_MANIFEST_PATH = path.resolve(MODULE_DIR, '..', 'models.json');
@@ -62,12 +63,24 @@ function safeJoin(root, relativePath) {
  * All model files live under `<dataRoot>/v4/models/<relative path>`; licence acceptances live in
  * `<dataRoot>/v4/state.json`. Nothing here depends on ComfyUI, external services or user paths.
  */
-export function createModelStore({ dataRoot, manifest, fetchImpl = (...args) => fetch(...args), fallbackDownloader = null }) {
+export function createModelStore({ dataRoot, manifest, fetchImpl = (...args) => fetch(...args), fallbackDownloader = null, offlineDir = undefined }) {
   if (!dataRoot) throw new Error('createModelStore requires dataRoot.');
   if (!manifest) throw new Error('createModelStore requires a validated v4 manifest.');
   const v4Root = path.join(dataRoot, 'v4');
   const modelRoot = path.join(v4Root, 'models');
   const statePath = path.join(v4Root, 'state.json');
+
+  // Offline bundle: undefined = auto-detect (env / next to portable exe / %LOCALAPPDATA%), null = disabled.
+  function resolveOffline() {
+    if (offlineDir === null) return null;
+    const dir = typeof offlineDir === 'string' ? offlineDir : detectOfflineDir();
+    return readOfflineBundle(dir);
+  }
+
+  function offlineInfo() {
+    const bundle = resolveOffline();
+    return bundle ? offlineSummary(bundle) : { available: false };
+  }
 
   function pack(packId) {
     const entry = manifest.packs[packId];
@@ -312,6 +325,58 @@ export function createModelStore({ dataRoot, manifest, fetchImpl = (...args) => 
     return { skipped: false };
   }
 
+  async function installPackFromOffline(packId, entry, bundle, options = {}) {
+    const totalBytes = entry.files.reduce((sum, file) => sum + file.bytes, 0);
+    const offlineModels = safeJoin(bundle.dir, 'models');
+    let completedBytes = 0;
+    options.onProgress?.({ packId, stage: 'starting', file: null, completedBytes: 0, totalBytes, percent: 0 });
+    for (const file of entry.files) {
+      if (await fileInstalled(file)) {
+        completedBytes += file.bytes;
+        options.onProgress?.({ packId, stage: 'verifying', file: file.path, fileBytes: file.bytes, fileReceivedBytes: file.bytes, completedBytes, totalBytes, percent: totalBytes ? Math.min(100, (completedBytes / totalBytes) * 100) : 100 });
+        continue;
+      }
+      const source = safeJoin(offlineModels, file.path);
+      const info = await stat(source).catch(() => null);
+      if (!info?.isFile()) throw new Error(`The offline bundle is missing ${file.path}. Re-export the bundle with this pack, or install it online.`);
+      if (info.size !== file.bytes) throw new Error(`Offline bundle file ${file.path} has ${info.size} bytes, expected ${file.bytes}. Re-export the bundle.`);
+      const target = fileTarget(file);
+      const part = `${target}.part`;
+      await mkdir(path.dirname(target), { recursive: true });
+      await rm(part, { force: true });
+      options.onProgress?.({ packId, stage: 'copying', file: file.path, fileBytes: file.bytes, fileReceivedBytes: 0, completedBytes, totalBytes, percent: totalBytes ? Math.min(100, (completedBytes / totalBytes) * 100) : 100 });
+      let copied = 0;
+      let lastReport = 0;
+      const counter = new Transform({
+        transform(chunk, _encoding, callback) {
+          copied += chunk.length;
+          const now = Date.now();
+          if (now - lastReport > 400) {
+            lastReport = now;
+            options.onProgress?.({ packId, stage: 'copying', file: file.path, fileBytes: file.bytes, fileReceivedBytes: Math.min(file.bytes, copied), completedBytes, totalBytes, percent: totalBytes ? Math.min(100, ((completedBytes + Math.min(file.bytes, copied)) / totalBytes) * 100) : 100 });
+          }
+          callback(null, chunk);
+        },
+      });
+      await pipeline(createReadStream(source), counter, createWriteStream(part));
+      if (file.sha256) {
+        const digest = await sha256File(part);
+        if (digest !== file.sha256.toLowerCase()) {
+          await rm(part, { force: true });
+          throw new Error(`Checksum mismatch for offline bundle file ${file.path}: expected ${file.sha256}, received ${digest}.`);
+        }
+      }
+      await rm(target, { force: true });
+      await rename(part, target);
+      const targetInfo = await stat(target);
+      await writeMarker(target, file, targetInfo);
+      completedBytes += file.bytes;
+      options.onProgress?.({ packId, stage: 'copying', file: file.path, fileBytes: file.bytes, fileReceivedBytes: file.bytes, completedBytes, totalBytes, percent: totalBytes ? Math.min(100, (completedBytes / totalBytes) * 100) : 100 });
+    }
+    options.onProgress?.({ packId, stage: 'done', file: null, completedBytes: totalBytes, totalBytes, percent: 100 });
+    return packState(packId);
+  }
+
   async function installPack(packId, options = {}) {
     const entry = pack(packId);
     if (entry.license?.requireAcceptance && !(await isLicenseAccepted(packId))) {
@@ -320,6 +385,8 @@ export function createModelStore({ dataRoot, manifest, fetchImpl = (...args) => 
     for (const dependency of entry.dependsOn || []) {
       if (!(await packInstalled(dependency))) throw new Error(`${entry.label} depends on ${dependency}; install that model pack first.`);
     }
+    const offline = resolveOffline();
+    if (offline?.packs?.[packId]) return installPackFromOffline(packId, entry, offline, options);
     const token = resolveHuggingFaceToken(options.token);
     const totalBytes = entry.files.reduce((sum, file) => sum + file.bytes, 0);
     let completedBytes = 0;
@@ -389,6 +456,7 @@ export function createModelStore({ dataRoot, manifest, fetchImpl = (...args) => 
     v4Root,
     modelRoot,
     statePath,
+    offlineInfo,
     acceptLicense,
     isLicenseAccepted,
     listPacks,

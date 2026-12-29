@@ -63,7 +63,8 @@ function StatusPill({ tone, children }) {
 }
 
 function PackCard({
-  pack, state, jobs, installJob, onInstall, onAcceptLicense, onVerify, onRemove, token, onToken, verifyResult, otherInstallRunning,
+  pack, state, jobs, installJob, onInstall, onAcceptLicense, onVerify, onRemove, token, onToken, verifyResult,
+  otherInstallRunning, offlinePack, bulkRunning,
 }) {
   const workingJob = installJob?.context?.packId === pack.id && installJob.job.status === 'working'
     ? installJob.job
@@ -71,7 +72,7 @@ function PackCard({
   const installedFiles = pack.files.filter((file) => file.installed).length;
   const missingDeps = (pack.dependsOn || []).filter((id) => !state?.models?.find((item) => item.id === id)?.installed);
   const needsLicense = Boolean(pack.license?.requireAcceptance && !pack.licenseAccepted);
-  const canInstall = !needsLicense && missingDeps.length === 0 && !workingJob && !otherInstallRunning && !pack.installed;
+  const canInstall = !needsLicense && missingDeps.length === 0 && !workingJob && !otherInstallRunning && !bulkRunning && !pack.installed;
   const percent = pack.totalBytes ? Math.round((pack.installedBytes / pack.totalBytes) * 100) : 0;
   return (
     <article className={`card pack-card ${pack.installed ? 'is-installed' : ''}`} data-model-pack={pack.id}>
@@ -104,7 +105,10 @@ function PackCard({
           <button className="secondary" onClick={() => onAcceptLicense(pack)}><ShieldCheck size={15} /> Accept licence</button>
         </div>
       ) : null}
-      {pack.gated && !pack.installed ? (
+      {offlinePack && !pack.installed ? (
+        <p className="offline-pack-note"><Download size={14} /> Available in the offline bundle — installs locally, no token or internet needed.</p>
+      ) : null}
+      {pack.gated && !pack.installed && !offlinePack ? (
         <label className="token-field">
           <span>HuggingFace read token (HF_TOKEN)</span>
           <input type="password" autoComplete="off" placeholder="hf_..." value={token || ''} onChange={(event) => onToken(event.target.value)} />
@@ -132,14 +136,14 @@ function PackCard({
       <div className="pack-actions">
         {!pack.installed ? (
           <button className="primary" disabled={!canInstall} onClick={() => onInstall(pack)}>
-            {workingJob ? <><Loader2 size={15} className="spin" /> Installing…</> : <><Download size={15} /> {installedFiles > 0 ? `Resume (${percent}%)` : 'Install'}</>}
+            {workingJob ? <><Loader2 size={15} className="spin" /> Installing…</> : <><Download size={15} /> {installedFiles > 0 ? `Resume (${percent}%)` : offlinePack ? 'Install from bundle' : 'Install'}</>}
           </button>
         ) : null}
         {installedFiles > 0 ? (
-          <button className="secondary" disabled={Boolean(workingJob)} onClick={() => onVerify(pack)}><ShieldCheck size={15} /> Verify</button>
+          <button className="secondary" disabled={Boolean(workingJob) || bulkRunning} onClick={() => onVerify(pack)}><ShieldCheck size={15} /> Verify</button>
         ) : null}
         {installedFiles > 0 ? (
-          <button className="danger-ghost" disabled={Boolean(workingJob)} onClick={() => onRemove(pack)}><Trash2 size={15} /> Remove</button>
+          <button className="danger-ghost" disabled={Boolean(workingJob) || bulkRunning} onClick={() => onRemove(pack)}><Trash2 size={15} /> Remove</button>
         ) : null}
       </div>
     </article>
@@ -151,6 +155,8 @@ export default function ModelsPage({ state, refreshState }) {
   const [tokens, setTokens] = useState({});
   const [verifyResults, setVerifyResults] = useState({});
   const [engineBusy, setEngineBusy] = useState(false);
+  const [bulkRunning, setBulkRunning] = useState(false);
+  const [bulkCurrent, setBulkCurrent] = useState(null);
 
   const [installTracked, setInstallTracked] = useTrackedJob((job, context) => {
     refreshState();
@@ -166,9 +172,53 @@ export default function ModelsPage({ state, refreshState }) {
   const runtime = state?.runtime;
   const engine = state?.engine;
   const jobs = state?.jobs || [];
+  const offline = state?.offline;
+  const offlinePacks = offline?.available ? (offline.packs || []) : [];
+  const offlineToInstall = packs.filter((pack) => offlinePacks.includes(pack.id) && !pack.installed);
 
   const runtimeWorking = runtimeTracked?.job?.status === 'working' ? runtimeTracked.job : jobs.find((job) => job.kind === 'runtime-install' && job.status === 'working') || null;
   const installWorking = installTracked?.job?.status === 'working' ? installTracked.job : jobs.find((job) => job.kind === 'model-install' && job.status === 'working') || null;
+
+  async function waitForJob(jobId, onProgress) {
+    for (;;) {
+      const { job: current } = await apiJson(`/api/v4/jobs/${jobId}`);
+      onProgress?.(current);
+      if (current.status !== 'working') return current;
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
+  }
+
+  async function installAllOffline() {
+    if (bulkRunning || !offlineToInstall.length) return;
+    setNotice(null);
+    setBulkRunning(true);
+    let ok = true;
+    try {
+      for (const pack of offlineToInstall) {
+        if (pack.license?.requireAcceptance && !pack.licenseAccepted) {
+          setNotice({ type: 'error', text: `Accept the ${pack.license.id} licence for ${pack.label} first, then click “Install all from offline bundle” again.` });
+          ok = false;
+          break;
+        }
+        const { job: created } = await postJson(`/api/v4/models/${pack.id}/install`, {});
+        setBulkCurrent({ packId: pack.id, label: pack.label, job: created });
+        const finished = await waitForJob(created.id, (current) => setBulkCurrent((previous) => (previous && previous.packId === pack.id ? { ...previous, job: current } : previous)));
+        if (finished.status !== 'done') {
+          setNotice({ type: 'error', text: `${pack.label} install from offline bundle failed: ${finished.error || 'unknown error'}` });
+          ok = false;
+          break;
+        }
+        await refreshState();
+      }
+      if (ok) setNotice({ type: 'ok', text: `Offline bundle install finished (${offlineToInstall.length} pack${offlineToInstall.length > 1 ? 's' : ''}).` });
+    } catch (error) {
+      setNotice({ type: 'error', text: error.message });
+    } finally {
+      setBulkRunning(false);
+      setBulkCurrent(null);
+      refreshState();
+    }
+  }
 
   async function installPack(pack) {
     setNotice(null);
@@ -259,6 +309,41 @@ export default function ModelsPage({ state, refreshState }) {
       </div>
       <Notice notice={notice} onDismiss={() => setNotice(null)} />
 
+      {offline?.available ? (
+        <section className="card offline-card" data-offline-bundle>
+          <div className="pack-head">
+            <div>
+              <span className="eyebrow">Offline bundle · no internet required</span>
+              <h3><HardDrive size={20} /> Offline bundle detected</h3>
+            </div>
+            <StatusPill tone="ok"><CheckCircle2 size={13} /> Available</StatusPill>
+          </div>
+          <p className="muted">Folder: <span className="mono">{offline.dir}</span></p>
+          <p className="muted">
+            {offlinePacks.length} model pack{offlinePacks.length === 1 ? '' : 's'} ({formatBytes(offline.totalBytes)}) · runtime wheels {offline.wheels?.count || 0} files ({formatBytes(offline.wheels?.bytes || 0)}) · engine archive {offline.engineZip || 'missing'}
+          </p>
+          <p className="muted">Installs copy from the local bundle instead of downloading. Model licences still need to be accepted below; no HuggingFace token is needed for bundled packs.</p>
+          {(offline.warnings || []).map((warning) => <p className="pack-warning" key={warning}>{warning}</p>)}
+          {bulkCurrent?.job ? (
+            <div>
+              <p className="job-stage">Installing {bulkCurrent.label} from the offline bundle…</p>
+              <ProgressBar job={bulkCurrent.job} />
+            </div>
+          ) : null}
+          <div className="pack-actions">
+            <button
+              className="primary" disabled={bulkRunning || !offlineToInstall.length || Boolean(installWorking) || Boolean(runtimeWorking)}
+              onClick={installAllOffline}
+            >
+              {bulkRunning ? <><Loader2 size={15} className="spin" /> Installing from bundle…</> : <><Download size={15} /> {offlineToInstall.length ? `Install all from offline bundle (${offlineToInstall.length} pack${offlineToInstall.length > 1 ? 's' : ''} · ${formatBytes(offlineToInstall.reduce((sum, pack) => sum + Math.max(0, pack.totalBytes - pack.installedBytes), 0))})` : 'All offline packs installed'}</>}
+            </button>
+            {offlineToInstall.some((pack) => pack.license?.requireAcceptance && !pack.licenseAccepted) ? (
+              <span className="muted">Accept the gated model licences on their cards first.</span>
+            ) : null}
+          </div>
+        </section>
+      ) : null}
+
       <section className="card runtime-card">
         <div className="pack-head">
           <div>
@@ -275,6 +360,9 @@ export default function ModelsPage({ state, refreshState }) {
         </div>
         {runtime?.requirementsChanged ? (
           <p className="pack-warning">New pinned Python dependencies are pending from this build — click “Update dependencies” (or just render a film; they install automatically).</p>
+        ) : null}
+        {offline?.available && offline.wheels?.available ? (
+          <p className="offline-pack-note"><Download size={14} /> Runtime install will use the offline wheelhouse ({offline.wheels.count} files, {formatBytes(offline.wheels.bytes)}){offline.engineZip ? ' and the local engine archive' : ''} — no internet needed.</p>
         ) : null}
         <label className="check low-vram-toggle" title="Starts the hidden engine with --lowvram for 8-12 GB GPUs">
           <input type="checkbox" checked={Boolean(engine?.lowVram)} disabled={engineBusy} onChange={(event) => setLowVram(event.target.checked)} />
@@ -299,8 +387,10 @@ export default function ModelsPage({ state, refreshState }) {
       <div className="pack-grid">
         {packs.map((pack) => (
           <PackCard
-            key={pack.id} pack={pack} state={state} jobs={jobs} installJob={installTracked}
-            otherInstallRunning={Boolean(installWorking) && installWorking.label !== `Install ${pack.id}`}
+            key={pack.id} pack={pack} state={state} jobs={jobs}
+            installJob={bulkCurrent ? { job: bulkCurrent.job, context: { packId: bulkCurrent.packId } } : installTracked}
+            otherInstallRunning={(Boolean(installWorking) && installWorking.label !== `Install ${pack.id}`) || bulkRunning}
+            offlinePack={offlinePacks.includes(pack.id)} bulkRunning={bulkRunning}
             token={tokens[pack.id] || ''} onToken={(value) => setTokens((previous) => ({ ...previous, [pack.id]: value }))}
             onInstall={installPack} onAcceptLicense={acceptLicense} onVerify={verifyPack} onRemove={removePack}
             verifyResult={verifyResults[pack.id]}

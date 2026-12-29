@@ -6,20 +6,21 @@ You write a brief; Content Engine plans the shots, renders keyframes and LTX-2.5
 audio, composes an original ACE-Step score, synthesizes Kokoro narration, mixes to EBU R128 loudness,
 and exports a web MP4, a ProRes 422 HQ master, captions and a SHA-256 delivery manifest.
 
-> Status: **v4.0.0-alpha.15** (prerelease). Phases 1–2 (film pipeline) and the packaged desktop app
-> are verified on an AMD RX 9070 XT (ROCm 7.2.1, Windows 11); alpha.15 adds the official LTX-2.5 DFR
-> high-quality pipeline (optional 48 fps temporal upscale) and resumable long-form rendering.
-> Desktop smoke tests also pass on the build machine. The previous stable v3.9.13 release remains on
-> GitHub Releases.
+> Status: **v4.0.0-alpha.16** (prerelease). Phases 1–2 (film pipeline) and the packaged desktop app
+> are verified on an AMD RX 9070 XT (ROCm 7.2.1, Windows 11); alpha.15 added the official LTX-2.5 DFR
+> high-quality pipeline (optional 48 fps temporal upscale) and resumable long-form rendering;
+> alpha.16 adds the **offline kit** (all models + runtime wheelhouse + engine source in one portable
+> folder for PCs without internet). Desktop smoke tests also pass on the build machine. The previous
+> stable v3.9.13 release remains on GitHub Releases.
 
 ## Download & run (packaged app)
 
 Prebuilt Windows artifacts are attached to the latest v4 prerelease on
 [GitHub Releases](https://github.com/LenSyrudas/content-engine/releases):
 
-- **`ContentEngine-4.0.0-alpha.15.exe`** — portable app. Double-click; no install step.
-- **`ContentEngine-Setup-4.0.0-alpha.15.exe`** — NSIS installer (Start Menu / Desktop shortcut).
-- `SHA256SUMS-v4.0.0-alpha.15.txt` — checksums for both artifacts.
+- **`ContentEngine-4.0.0-alpha.16.exe`** — portable app. Double-click; no install step.
+- **`ContentEngine-Setup-4.0.0-alpha.16.exe`** — NSIS installer (Start Menu / Desktop shortcut).
+- `SHA256SUMS-v4.0.0-alpha.16.txt` — checksums for both artifacts.
 
 The app is unsigned (`Unknown Publisher` warning → More info → Run anyway). Both packages bundle
 the UI, the v4 local API, the hidden engine launcher and the bundled Python 3.12 base runtime
@@ -59,6 +60,34 @@ four-shot film takes roughly 30–35 minutes on an RX 9070 XT in Standard qualit
 - **Resume**: if a long render fails or is stopped, open the project and click **Resume render** —
   finished shots (matched by a shot fingerprint), the score and narration are reused, and only the
   remaining shots are rendered (or `POST /api/v4/film { projectId, resume: true }`).
+
+### Offline kit — use on another PC with no internet
+
+On the machine that already has the models/runtime installed (extract the source zip to get the script):
+
+```powershell
+node v4\scripts\export-offline.mjs --out "E:\ContentEngineOffline" --packs all --exe "C:\path\to\ContentEngine-4.0.0-alpha.16.exe"
+```
+
+This produces one ready-to-copy folder (~66 GB, needs `E:` free space) containing:
+- the portable exe + `bundle.json` + `README-OFFLINE.txt`
+- `models\` — all selected packs (~61 GB; `--packs` accepts `all` or a comma list, `--skip-wheels --skip-engine` makes a models-only kit)
+- `wheels\` — ROCm 7.2.1 wheels + a complete pip wheelhouse for `v4/engine/requirements.txt` + `get-pip.py`
+- `comfyui-0.48.2.zip`
+
+On the target PC (allow ~150 GB free: copied models + runtime env + projects):
+1. Copy the whole folder (USB / external SSD) and run the exe inside it. The app auto-detects
+   `bundle.json` next to the portable exe (or set `CONTENT_ENGINE_OFFLINE_DIR`, or place the bundle at
+   `%LOCALAPPDATA%\ContentEngineV4\offline`).
+2. **Models** shows **Offline bundle detected** → **Install engine runtime** (uses the local
+   wheelhouse + engine zip; no AMD/PyPI/GitHub access).
+3. Accept the LTX licences on their cards (local click, no internet), then **Install all from offline
+   bundle** — files are copied and verified from `models\` with no HuggingFace token.
+4. Render films as usual; generation and the UI are fully local.
+
+Personal offline copies only: Z-Image-Turbo, ACE-Step and Kokoro are Apache-2.0/MIT, but the LTX-2.5
+and DFR files come from gated Lightricks repos under the LTX-2.x Community Licence — do not
+redistribute those weights.
 Finished projects live in `%LOCALAPPDATA%\ContentEngineV4\v4\projects\<id>\` with deliverables under
 `delivery\` (`web.mp4`, `master.mov`, `mixed-audio.wav`, `captions.srt/.vtt/.ass`, `poster.jpg`,
 `delivery-manifest.json`, `SHA256SUMS.txt`).
@@ -120,7 +149,7 @@ Node API server (server/index.mjs → v4/server/*)
 ## Development & tests
 
 ```powershell
-npm run test:v4        # 47 v4 tests: model store, runtime installer, supervisor, workflows (incl. DFR),
+npm run test:v4        # 51 v4 tests: model store, runtime installer, supervisor, workflows (incl. DFR),
                        # scene/DFR/resume, story/project, narration protocol, real-FFmpeg audio/assembly,
                        # runFilm + resume, v4-only server bootstrap, API routes
 npm run test:node      # legacy v3 integration suites + v4 tests
@@ -132,8 +161,8 @@ npm run desktop:dist   # portable .exe + NSIS setup in release\ (add CONTENT_ENG
 Packaged smoke test against the built artifacts:
 
 ```powershell
-node tests\desktop_smoke.mjs "release\ContentEngine-4.0.0-alpha.15.exe"
-node tests\desktop_smoke.mjs "release\build-4.0.0-alpha.15-<pid>\win-unpacked\Content Engine.exe"
+node tests\desktop_smoke.mjs "release\ContentEngine-4.0.0-alpha.16.exe"
+node tests\desktop_smoke.mjs "release\build-4.0.0-alpha.16-<pid>\win-unpacked\Content Engine.exe"
 ```
 
 Packaging notes: `electron-builder` bundles `dist/`, `server/index.mjs`, `v4/server`, v4 workflows

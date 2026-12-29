@@ -1,6 +1,6 @@
 # Content Engine v4 — Local Realism Film Studio
 
-Status: **Phases 1–4 complete + quality/long-form update (alpha.15) — Phase 2 film pipeline and the packaged v4 desktop app verified on hardware (RX 9070 XT, ROCm 7.2.1).**
+Status: **Phases 1–4 complete + quality/long-form (alpha.15) + offline kit (alpha.16) — Phase 2 film pipeline and the packaged v4 desktop app verified on hardware (RX 9070 XT, ROCm 7.2.1).**
 The v4 hidden engine installed on the AMD machine, verified ROCm, downloaded Z-Image-Turbo + LTX-2.5, and generated a 1024×576 Z-Image keyframe plus a 5 s 1280×704 LTX-2.5 clip with native audio (`PHASE 1 PROOF PASSED`). Phase 2 (story planner → keyframe/I2V/FLF2V shot chain → ACE-Step 1.5 score → Kokoro-82M narration → ducked EBU R128 mix → editorial assembly → web MP4 + ProRes 422 HQ master + captions + SHA-256 manifest) passed on the RX 9070 XT via `v4/scripts/film.mjs` after the alpha.9 kornia fix. Phase 3 replaced the v3 studio UI with the v4 **Films** and **Models** pages; Phase 4 adds the v4-only packaged server, slim installer bundling, low-VRAM mode and updated docs (see below).
 
 ## Goal
@@ -180,6 +180,19 @@ Project: `a-lighthouse-keeper-opens-the-lantern-b3e3f690` under `%LOCALAPPDATA%\
 - **Long-form planning**: up to 60 shots / 300 s per film (planner count limit raised 24 → 60); new shot-flow option `continuity: mixed | continuous | cuts` (`continuous` = every shot after the first continues from the previous final frame, a single flowing long take; `cuts` = fresh keyframe per shot). UI adds Quality, Shot flow, time estimate (~7.5/11/14 min per shot for standard/DFR/DFR+48) and refreshes the plan preview.
 - **Resumable long renders**: `runSequence({ existing, onShot })` fingerprints each shot (`shotSignature`), reuses stored results whose video still exists and whose signature matches (continuous shots only while the preceding chain is intact), and falls back to re-extracting the previous final frame when needed. `runFilm({ resume })` checkpoints `project.json` after every shot, reuses previously composed score and narration tracks, and `POST /api/v4/film { projectId, resume: true }` resumes a failed/interrupted film; the project panel shows a **Resume render (done/total)** button. Options (loudness/music/narration) are persisted on the project and inherited by resume.
 - **Tests**: 47 v4 tests pass — adds DFR workflow/renderer assertions (both 24 fps and temporal 48 fps graphs, pruned stage 3), DFR shot routing + refine-pack gate, resume/reuse/re-extraction logic, long-form planner/continuity/quality validation and API `resume`/quality pass-through.
+
+## Phase 4.2 status (offline kit — alpha.16)
+
+- **`v4/scripts/export-offline.mjs`** builds a self-contained kit for PCs without internet:
+  ```
+  node v4\scripts\export-offline.mjs --out E:\ContentEngineOffline --packs all --exe release\ContentEngine-4.0.0-alpha.16.exe
+  ```
+  It copies verified model files from `%LOCALAPPDATA%\ContentEngineV4\v4\models` into `models/` (resumable, `--verify` re-hashes), downloads the ROCm 7.2.1 wheels + a complete `pip download` wheelhouse for `v4/engine/requirements.txt` (including `pip`, `setuptools`, `wheel`, build backends and `get-pip.py`) into `wheels/`, copies/downloads the ComfyUI 0.48.2 source zip, optionally copies the portable exe, and writes `bundle.json` + `README-OFFLINE.txt`. `--packs` accepts `all` or a comma list; `--skip-wheels`/`--skip-engine` build a models-only kit.
+- **Offline detection** (`v4/server/offline.mjs`): `CONTENT_ENGINE_OFFLINE_DIR`, the portable exe folder (`PORTABLE_EXECUTABLE_DIR`), the installed exe folder (or `offline/` subfolder), and `%LOCALAPPDATA%\ContentEngineV4\offline` are checked for `bundle.json`.
+- **Model store offline install**: when the bundle contains a pack, `installPack` copies each missing file from `<bundle>/models/<path>` (streaming progress, size check, SHA-256 when known, `.verified` marker, partial files skipped) instead of downloading; the licence-acceptance gate still applies locally, gated packs require no HF token. Missing/corrupt bundle files fail with clear messages.
+- **Runtime offline install**: `engine-runtime` boots pip from the bundled `get-pip.py` with `--no-index --find-links wheels pip`, installs the ROCm wheels from local decoded filenames (`torch-2.9.1+rocm7.2.1-…whl`, `rocm-7.2.1.tar.gz`, …), installs `requirements.txt` with `--no-index --find-links wheels`, and copies the local ComfyUI zip instead of downloading. No fetch/curl is attempted when the bundle has the files; missing pieces produce explicit errors.
+- **Models UI**: an offline banner shows the bundle path, packs, wheelhouse and engine archive; pack cards show "Install from bundle" (no token field), and **Install all from offline bundle** installs every available pack sequentially with progress. Runtime install uses the bundle automatically.
+- **Tests**: `v4/tests/offline.test.mjs` covers detection/summary, model-store offline install (licence gate, checksum mismatch, missing file, no network), full mocked offline runtime install (wheelhouse, get-pip, local engine zip, zero fetch calls), and an end-to-end `export-offline.mjs` models-only export → offline model install. **51 v4 tests pass.**
 
 ## Tests
 

@@ -6,6 +6,7 @@ import path from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
+import { decodeWheelFileName, detectOfflineDir, offlineSummary, readOfflineBundle } from './offline.mjs';
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(MODULE_DIR, '..', '..');
@@ -118,7 +119,7 @@ async function readMarker(markerPath) {
  * Everything lives under `<dataRoot>/v4/engine`; the user never installs or configures it.
  */
 export function createEngineRuntime({
-  dataRoot, manifest, python, requirementsPath, fetchImpl = (...args) => fetch(...args), runImpl = defaultRun,
+  dataRoot, manifest, python, requirementsPath, fetchImpl = (...args) => fetch(...args), runImpl = defaultRun, offlineDir = undefined,
 }) {
   if (!dataRoot) throw new Error('createEngineRuntime requires dataRoot.');
   if (!manifest?.runtime) throw new Error('createEngineRuntime requires a v4 manifest with runtime info.');
@@ -144,6 +145,18 @@ export function createEngineRuntime({
     } catch {
       return null;
     }
+  }
+
+  // Offline bundle: undefined = auto-detect, null = disabled, string = explicit folder.
+  function resolveOffline() {
+    if (offlineDir === null) return null;
+    const dir = typeof offlineDir === 'string' ? offlineDir : detectOfflineDir();
+    return readOfflineBundle(dir);
+  }
+
+  function offlineInfo() {
+    const bundle = resolveOffline();
+    return bundle ? offlineSummary(bundle) : { available: false };
   }
 
   async function state() {
@@ -223,6 +236,11 @@ export function createEngineRuntime({
     let marker = (await readMarker(markerPath)) || {};
     if (marker.runtimeId !== runtimeSpec.id) marker = { runtimeId: runtimeSpec.id };
     const digest = await requirementsDigest();
+    const offline = resolveOffline();
+    const offlineWheelsDir = offline?.wheels?.length && existsSync(path.join(offline.dir, 'wheels')) ? path.join(offline.dir, 'wheels') : null;
+    const offlineEngineZip = offline?.engineZip && existsSync(path.join(offline.dir, offline.engineZip)) ? path.join(offline.dir, offline.engineZip) : null;
+    const offlineGetPip = offline?.getPip && existsSync(path.join(offline.dir, offline.getPip)) ? path.join(offline.dir, offline.getPip) : null;
+    const offlineLabel = offlineWheelsDir ? ` (offline bundle: ${offline.dir})` : '';
 
     // 1. Isolated Python 3.12 runtime copied from the bundled interpreter.
     if (!existsSync(envPython)) {
@@ -237,27 +255,45 @@ export function createEngineRuntime({
     if (pipCheck?.code !== 0) {
       report(onProgress, 'python', 5, 'Bootstrapping pip in the isolated runtime…');
       const getPip = path.join(cacheDir, 'get-pip.py');
-      if (!existsSync(getPip)) await downloadFile(GET_PIP_URL, getPip, { fetchImpl, signal });
-      await run(envPython, [getPip, '--no-cache-dir'], { label: 'pip bootstrap', signal });
+      if (!existsSync(getPip) && offlineGetPip) {
+        await cp(offlineGetPip, getPip);
+      } else if (!existsSync(getPip)) {
+        if (offline && offlineLabel) throw new Error(`Offline bundle is missing get-pip.py and the base Python has no pip. Re-export the bundle or install online.`);
+        await downloadFile(GET_PIP_URL, getPip, { fetchImpl, signal });
+      }
+      if (offlineWheelsDir) {
+        await run(envPython, [getPip, '--no-index', '--find-links', offlineWheelsDir, 'pip', '--no-cache-dir', '--no-warn-script-location', '--disable-pip-version-check'], { label: 'pip bootstrap (offline wheelhouse)', signal });
+      } else {
+        await run(envPython, [getPip, '--no-cache-dir', '--no-warn-script-location', '--disable-pip-version-check'], { label: 'pip bootstrap', signal });
+      }
     }
 
     // 3. AMD ROCm 7.2.1 PyTorch wheels (the official Windows pip packages).
     if (force || !marker.wheelsInstalled) {
-      report(onProgress, 'rocm', 10, 'Installing ROCm 7.2.1 PyTorch wheels (several GB, one time)…');
-      const urls = runtimeSpec.wheels.map((wheel) => wheel.url);
+      report(onProgress, 'rocm', 10, `Installing ROCm 7.2.1 PyTorch wheels (several GB, one time)…${offlineLabel}`);
       // A forced reinstall replaces the wheel files and regenerates pip console-script launchers
       // (Scripts\offload-arch.exe embeds the absolute python path and goes stale if the env moved).
       const forceArgs = force ? ['--force-reinstall', '--no-deps'] : [];
-      await run(envPython, ['-m', 'pip', 'install', '--disable-pip-version-check', '--no-cache-dir', ...forceArgs, ...urls], { label: 'ROCm PyTorch install', signal });
+      let wheelArgs;
+      if (offlineWheelsDir) {
+        wheelArgs = runtimeSpec.wheels.map((wheel) => path.join(offlineWheelsDir, decodeWheelFileName(wheel.url)));
+        const missing = wheelArgs.filter((file) => !existsSync(file));
+        if (missing.length) throw new Error(`Offline bundle wheels/ is missing: ${missing.map((file) => path.basename(file)).join(', ')}. Re-export the offline bundle or install online.`);
+        wheelArgs = ['--no-index', '--find-links', offlineWheelsDir, ...wheelArgs];
+      } else {
+        wheelArgs = runtimeSpec.wheels.map((wheel) => wheel.url);
+      }
+      await run(envPython, ['-m', 'pip', 'install', '--disable-pip-version-check', '--no-cache-dir', ...forceArgs, ...wheelArgs], { label: 'ROCm PyTorch install', signal });
       marker.wheelsInstalled = true;
       await writeFile(markerPath, JSON.stringify(marker, null, 2));
     }
 
     // 4. Pinned engine Python dependencies (from ComfyUI 0.48.2, torch excluded).
     if (force || !marker.requirementsInstalled || marker.requirementsHash !== digest) {
-      report(onProgress, 'requirements', 62, 'Installing pinned engine dependencies…');
+      report(onProgress, 'requirements', 62, `Installing pinned engine dependencies…${offlineLabel}`);
       if (!existsSync(requirementsFile)) throw new Error(`Engine requirements file not found: ${requirementsFile}`);
-      await run(envPython, ['-m', 'pip', 'install', '--disable-pip-version-check', '--no-cache-dir', '-r', requirementsFile], { label: 'Engine requirements install', signal });
+      const offlineArgs = offlineWheelsDir ? ['--no-index', '--find-links', offlineWheelsDir] : [];
+      await run(envPython, ['-m', 'pip', 'install', '--disable-pip-version-check', '--no-cache-dir', ...offlineArgs, '-r', requirementsFile], { label: 'Engine requirements install', signal });
       marker.requirementsInstalled = true;
       marker.requirementsHash = digest;
       await writeFile(markerPath, JSON.stringify(marker, null, 2));
@@ -268,40 +304,46 @@ export function createEngineRuntime({
     if (force || currentVersion !== runtimeSpec.engine.version) {
       report(onProgress, 'engine', 86, `Preparing the bundled engine (${runtimeSpec.engine.version})…`);
       if (!existsSync(engineArchive)) {
-        const engineProgress = (received, total) => report(onProgress, 'engine', 86 + (total ? (received / total) * 6 : 0), 'Downloading the bundled engine source…');
-        const candidates = [...new Set([runtimeSpec.engine.url, ...(runtimeSpec.engine.urls || [])])];
-        if (runtimeSpec.engine.url.includes('codeload.github.com')) {
-          candidates.push(runtimeSpec.engine.url.replace('codeload.github.com', 'github.com').replace('/zip/refs/tags/', '/archive/refs/tags/'));
-        }
-        let nodeError = null;
-        for (const url of candidates) {
-          for (let attempt = 1; attempt <= 2 && !existsSync(engineArchive); attempt += 1) {
-            try {
-              await downloadFile(url, engineArchive, { fetchImpl, signal, onProgress: engineProgress });
-              nodeError = null;
-            } catch (error) {
-              nodeError = error;
-              if (signal?.aborted) throw error;
-            }
+        if (offlineWheelsDir && offlineEngineZip) {
+          await cp(offlineEngineZip, engineArchive);
+        } else if (offlineWheelsDir) {
+          throw new Error(`Offline bundle is missing the ComfyUI ${runtimeSpec.engine.version} archive. Re-export the offline bundle or install online.`);
+        } else {
+          const engineProgress = (received, total) => report(onProgress, 'engine', 86 + (total ? (received / total) * 6 : 0), 'Downloading the bundled engine source…');
+          const candidates = [...new Set([runtimeSpec.engine.url, ...(runtimeSpec.engine.urls || [])])];
+          if (runtimeSpec.engine.url.includes('codeload.github.com')) {
+            candidates.push(runtimeSpec.engine.url.replace('codeload.github.com', 'github.com').replace('/zip/refs/tags/', '/archive/refs/tags/'));
           }
-          if (existsSync(engineArchive)) break;
-        }
-        if (!existsSync(engineArchive)) {
-          // Node's fetch does not use the Windows proxy/certificate store; Python's urllib does.
-          report(onProgress, 'engine', 88, 'Retrying engine download through Python (system proxy and certificates)…');
-          const script = path.join(cacheDir, 'python-download.py');
-          await writeFile(script, PYTHON_DOWNLOAD_SCRIPT);
-          await rm(`${engineArchive}.part`, { force: true });
-          const result = await runImpl(envPython, [script, runtimeSpec.engine.url, engineArchive], {
-            signal,
-            onOutput: (chunk) => {
-              const match = /PROGRESS (\d+) (\d+)/.exec(String(chunk));
-              if (match) engineProgress(Number(match[1]), Number(match[2]));
-            },
-          });
-          if (result?.code !== 0 || !existsSync(engineArchive)) {
-            const pythonError = String(result?.stderr || result?.stdout || '').trim().slice(-500);
-            throw new Error(`Engine download failed. Node fetch: ${nodeError?.message || 'failed'}. Python fallback: ${pythonError || `exit ${result?.code}`}`);
+          let nodeError = null;
+          for (const url of candidates) {
+            for (let attempt = 1; attempt <= 2 && !existsSync(engineArchive); attempt += 1) {
+              try {
+                await downloadFile(url, engineArchive, { fetchImpl, signal, onProgress: engineProgress });
+                nodeError = null;
+              } catch (error) {
+                nodeError = error;
+                if (signal?.aborted) throw error;
+              }
+            }
+            if (existsSync(engineArchive)) break;
+          }
+          if (!existsSync(engineArchive)) {
+            // Node's fetch does not use the Windows proxy/certificate store; Python's urllib does.
+            report(onProgress, 'engine', 88, 'Retrying engine download through Python (system proxy and certificates)…');
+            const script = path.join(cacheDir, 'python-download.py');
+            await writeFile(script, PYTHON_DOWNLOAD_SCRIPT);
+            await rm(`${engineArchive}.part`, { force: true });
+            const result = await runImpl(envPython, [script, runtimeSpec.engine.url, engineArchive], {
+              signal,
+              onOutput: (chunk) => {
+                const match = /PROGRESS (\d+) (\d+)/.exec(String(chunk));
+                if (match) engineProgress(Number(match[1]), Number(match[2]));
+              },
+            });
+            if (result?.code !== 0 || !existsSync(engineArchive)) {
+              const pythonError = String(result?.stderr || result?.stdout || '').trim().slice(-500);
+              throw new Error(`Engine download failed. Node fetch: ${nodeError?.message || 'failed'}. Python fallback: ${pythonError || `exit ${result?.code}`}`);
+            }
           }
         }
       }
@@ -340,5 +382,5 @@ export function createEngineRuntime({
     return { python: envPython, engineDir, envDir };
   }
 
-  return { state, verify, ensureReady, install, launchInfo, paths: { v4Root, engineRoot, envDir, engineDir, cacheDir, markerPath, requirementsFile } };
+  return { state, verify, ensureReady, install, launchInfo, offlineInfo, paths: { v4Root, engineRoot, envDir, engineDir, cacheDir, markerPath, requirementsFile } };
 }

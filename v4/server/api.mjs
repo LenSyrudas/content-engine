@@ -62,6 +62,7 @@ export async function registerV4Routes(app, options) {
         models,
         runtime: await runtime.state(),
         engine: supervisor.state(),
+        offline: typeof store.offlineInfo === 'function' ? store.offlineInfo() : { available: false },
         jobs: [...jobs.values()].slice(-12).map(publicJob).reverse(),
       });
     } catch (error) {
