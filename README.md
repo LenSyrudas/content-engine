@@ -6,9 +6,10 @@ You write a brief; Content Engine plans the shots, renders keyframes and LTX-2.5
 audio, composes an original ACE-Step score, synthesizes Kokoro narration, mixes to EBU R128 loudness,
 and exports a web MP4, a ProRes 422 HQ master, captions and a SHA-256 delivery manifest.
 
-> Status: **v4.0.0-alpha.13** (prerelease). Phases 1–2 are verified on an AMD RX 9070 XT (ROCm 7.2.1,
-> Windows 11); the v4 Films/Models UI (Phase 3) and the packaged desktop build (Phase 4) pass desktop
-> smoke tests on the build machine. The previous stable v3.9.13 release remains on GitHub Releases.
+> Status: **v4.0.0-alpha.13** (prerelease). Phases 1–2 (film pipeline) and the packaged desktop app
+> are verified on an AMD RX 9070 XT (ROCm 7.2.1, Windows 11): the portable exe launches and runs on
+> hardware. Desktop smoke tests also pass on the build machine. The previous stable v3.9.13 release
+> remains on GitHub Releases.
 
 ## Download & run (packaged app)
 

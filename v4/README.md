@@ -1,6 +1,6 @@
 # Content Engine v4 — Local Realism Film Studio
 
-Status: **Phases 1–4 complete — Phase 2 verified on hardware (RX 9070 XT, ROCm 7.2.1); v4 Films/Models UI and packaged Windows builds (portable + installer) pass smoke tests.**
+Status: **Phases 1–4 complete — Phase 2 film pipeline and the packaged v4 desktop app verified on hardware (RX 9070 XT, ROCm 7.2.1).**
 The v4 hidden engine installed on the AMD machine, verified ROCm, downloaded Z-Image-Turbo + LTX-2.5, and generated a 1024×576 Z-Image keyframe plus a 5 s 1280×704 LTX-2.5 clip with native audio (`PHASE 1 PROOF PASSED`). Phase 2 (story planner → keyframe/I2V/FLF2V shot chain → ACE-Step 1.5 score → Kokoro-82M narration → ducked EBU R128 mix → editorial assembly → web MP4 + ProRes 422 HQ master + captions + SHA-256 manifest) passed on the RX 9070 XT via `v4/scripts/film.mjs` after the alpha.9 kornia fix. Phase 3 replaced the v3 studio UI with the v4 **Films** and **Models** pages; Phase 4 adds the v4-only packaged server, slim installer bundling, low-VRAM mode and updated docs (see below).
 
 ## Goal
@@ -95,7 +95,7 @@ rerolling the take; Dub-It re-voices without touching picture.
 | 1 | Runtime installer (ROCm env + hidden engine + requirements lock), engine supervisor, native API workflow templates (Z-Image-Turbo, LTX-2.5 T2V with audio), v4 API routes, proof CLI; one real shot on the RX 9070 XT | **Done — verified on RX 9070 XT hardware** |
 | 2 | Film pipeline: shot continuity (I2V/FLF2V/continuous, multi-take, final-frame extraction), shot-list schema + deterministic planner (LLM hook), project store, ACE-Step 1.5 score graph, Kokoro-82M narration worker, audio mix (ducking + EBU R128), editorial assembly (24 fps clean cuts), web MP4 + ProRes 422 HQ masters + captions + SHA-256 manifest, `/api/v4/film`, `film.mjs` CLI | **Done — verified on RX 9070 XT hardware.** DFR refine pack, Retake, Qwen3-TTS and the llama.cpp Qwen3.8 planner are deferred follow-ups |
 | 3 | UI rewire: v4 Films page (brief → plan preview → render progress → project detail with player, shot previews, captions, loudness and downloads), Models page (5 packs + bundle runtime/licence/verify/remove/engine controls), delivery/shot file serving, two-pass EBU R128 loudness, v3 UI screens removed | **Done** - desktop smoke + build + tests pass. v3 server modules stay only for the legacy `test:node` suite and are dropped during Phase 4 packaging |
-| 4 | Packaging: portable + NSIS installer (4.0.0-alpha.13) bundling UI, v4-only API, v4 manifest/requirements/workflows/Python helpers, base Python 3.12 (87 MB) + notices; models & ROCm runtime installed from the in-app Models page on consent; low-VRAM `--lowvram` mode; v3 modules excluded from the package; README rewrite | **Done** — packaged + portable smoke pass (`5 model packs, runtime rocm-windows-7.2.1-py312, no browser errors`). CUDA runtime build not shipped (optional future work) |
+| 4 | Packaging: portable + NSIS installer (4.0.0-alpha.13) bundling UI, v4-only API, v4 manifest/requirements/workflows/Python helpers, base Python 3.12 (87 MB) + notices; models & ROCm runtime installed from the in-app Models page on consent; low-VRAM `--lowvram` mode; v3 modules excluded from the package; README rewrite | **Done** — packaged + portable smoke pass (`5 model packs, runtime rocm-windows-7.2.1-py312, no browser errors`); packaged `ContentEngine-4.0.0-alpha.13.exe` confirmed working on the RX 9070 XT. CUDA runtime build not shipped (optional future work) |
 
 ## Phase 1 status (implemented)
 
@@ -169,7 +169,8 @@ Project: `a-lighthouse-keeper-opens-the-lantern-b3e3f690` under `%LOCALAPPDATA%\
 - **Models & runtime are downloaded on consent** from the Models page (resumable, SHA-256, licence gates, HF token field); nothing heavy is inside the installer.
 - **Low-VRAM mode**: Models page checkbox → `POST /api/v4/engine/config { lowVram }`, persisted in the supervisor and applied as ComfyUI `--lowvram` on the next/subsequent start (restarts the engine if it is running); also `CONTENT_ENGINE_LOW_VRAM=1`. `engine-supervisor` state exposes `lowVram`.
 - **Tests**: new `v4/tests/server-v4-only.test.mjs` spawns the packaged-mode server and verifies health + v4 routes + 404 on legacy v3 routes; supervisor/API tests cover `--lowvram`. **43 v4 tests pass**; `npm run desktop:test` passes; packaged win-unpacked and portable builds both pass `tests/desktop_smoke.mjs`.
-- **Not shipped**: CUDA runtime (optional future build), DFR refine workflow wiring, Retake, Qwen3-TTS, llama.cpp planner; AMD on-hardware verification of the packaged UI is still to be run by the user.
+- **On-hardware result**: the packaged portable app (`ContentEngine-4.0.0-alpha.13.exe`) works on the RX 9070 XT (user confirmation, 2026-12-29) — installer, manifest and bundled Python paths all resolve outside `app.asar` and the app shares the `%LOCALAPPDATA%\ContentEngineV4` runtime/models installed earlier.
+- **Not shipped**: CUDA runtime (optional future build), DFR refine workflow wiring, Retake, Qwen3-TTS, llama.cpp planner.
 
 ## Tests
 
