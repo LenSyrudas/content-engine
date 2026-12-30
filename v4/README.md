@@ -1,6 +1,8 @@
 # Content Engine v4 — Local Realism Film Studio
 
-Status: **Phases 1–4 complete + quality/long-form (alpha.15) + offline kit (alpha.16) — Phase 2 film pipeline and the packaged v4 desktop app verified on hardware (RX 9070 XT, ROCm 7.2.1).**
+Whitepaper: [docs/WHITEPAPER.md](../docs/WHITEPAPER.md) · [PDF](../docs/Content-Engine-v4-Whitepaper.pdf).
+
+Status: **Phases 1–4 complete + quality/long-form (alpha.15) + offline kit (alpha.16) + NVIDIA CUDA and universal kit (alpha.18–19) — Phase 2 film pipeline and the packaged v4 desktop app verified on hardware (RX 9070 XT, ROCm 7.2.1).**
 The v4 hidden engine installed on the AMD machine, verified ROCm, downloaded Z-Image-Turbo + LTX-2.5, and generated a 1024×576 Z-Image keyframe plus a 5 s 1280×704 LTX-2.5 clip with native audio (`PHASE 1 PROOF PASSED`). Phase 2 (story planner → keyframe/I2V/FLF2V shot chain → ACE-Step 1.5 score → Kokoro-82M narration → ducked EBU R128 mix → editorial assembly → web MP4 + ProRes 422 HQ master + captions + SHA-256 manifest) passed on the RX 9070 XT via `v4/scripts/film.mjs` after the alpha.9 kornia fix. Phase 3 replaced the v3 studio UI with the v4 **Films** and **Models** pages; Phase 4 adds the v4-only packaged server, slim installer bundling, low-VRAM mode and updated docs (see below).
 
 ## Goal

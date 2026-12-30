@@ -6,6 +6,8 @@ You write a brief; Content Engine plans the shots, renders keyframes and LTX-2.5
 audio, composes an original ACE-Step score, synthesizes Kokoro narration, mixes to EBU R128 loudness,
 and exports a web MP4, a ProRes 422 HQ master, captions and a SHA-256 delivery manifest.
 
+**Whitepaper:** [docs/WHITEPAPER.md](docs/WHITEPAPER.md) · [PDF](docs/Content-Engine-v4-Whitepaper.pdf) — the architecture, model choices, pipeline, verification record and honest limitations.
+
 > Status: **v4.0.0-alpha.19** (prerelease). Phases 1–2 (film pipeline) and the packaged desktop app
 > are verified on an AMD RX 9070 XT (ROCm 7.2.1, Windows 11); alpha.15 added the official LTX-2.5 DFR
 > high-quality pipeline (optional 48 fps temporal upscale) and resumable long-form rendering;
@@ -182,6 +184,7 @@ npm run test:node      # legacy v3 integration suites + v4 tests
 npm run desktop:test   # build UI + Electron v4 smoke (5 packs, Models page, no browser errors)
 npm run desktop:pack   # unpacked Windows build in release\build-<version>-<pid>\win-unpacked
 npm run desktop:dist   # portable .exe + NSIS setup in release\ (add CONTENT_ENGINE_UPDATE_URL for updates)
+python scripts\render_whitepaper.py   # regenerate docs\Content-Engine-v4-Whitepaper.pdf from docs\WHITEPAPER.md (needs reportlab)
 ```
 
 Packaged smoke test against the built artifacts:
