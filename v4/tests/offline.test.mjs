@@ -177,6 +177,90 @@ test('engine runtime installs entirely from the offline bundle (no fetch, pip wh
   assert.equal(calls.some((args) => String(args[0]).endsWith('python-download.py')), false);
 });
 
+test('a universal offline kit carries both GPU wheelhouses and the app picks the one matching this PC', async (t) => {
+  const pythonProbe = spawnSync('python', ['--version'], { encoding: 'utf8', windowsHide: true });
+  if (pythonProbe.status !== 0) { t.skip('python is unavailable'); return; }
+  const temporary = await tempDir(t, 'v4-offline-universal-');
+  const basePythonDir = path.join(temporary, 'base-python');
+  await mkdir(basePythonDir, { recursive: true });
+  await writeFile(path.join(basePythonDir, 'python.exe'), 'fake-python');
+  const bundleDir = path.join(temporary, 'bundle');
+  await mkdir(path.join(bundleDir, 'wheels', 'rocm'), { recursive: true });
+  await mkdir(path.join(bundleDir, 'wheels', 'cuda'), { recursive: true });
+  const cudaWheels = ['torch-2.9.1+cu128-cp312-cp312-win_amd64.whl', 'pip-26.3.1-py3-none-any.whl'];
+  const rocmWheels = ['torch-2.9.1+rocm7.2.1-cp312-cp312-win_amd64.whl', 'pip-26.3.1-py3-none-any.whl'];
+  for (const name of cudaWheels) await writeFile(path.join(bundleDir, 'wheels', 'cuda', name), `cuda:${name}`);
+  for (const name of rocmWheels) await writeFile(path.join(bundleDir, 'wheels', 'rocm', name), `rocm:${name}`);
+  await writeFile(path.join(bundleDir, 'get-pip.py'), '# get-pip');
+  const engineZip = path.join(bundleDir, 'comfyui-0.48.2.zip');
+  const zipScript = 'import sys, zipfile\nwith zipfile.ZipFile(sys.argv[1], "w") as z:\n    z.writestr("ComfyUI-0.48.2/main.py", "# fake\\n")\n    z.writestr("ComfyUI-0.48.2/comfyui_version.py", "__version__ = \\"0.48.2\\"\\n")\n';
+  const zipResult = spawnSync('python', ['-c', zipScript, engineZip], { encoding: 'utf8', windowsHide: true });
+  assert.equal(zipResult.status, 0, zipResult.stderr);
+  const engineInfo = { version: '0.48.2', url: 'https://example.invalid/comfyui-0.48.2.zip' };
+  const rocmProfile = {
+    id: 'rocm-test-profile', backend: 'rocm', label: 'AMD ROCm', envDir: 'engine/rocm-test',
+    wheels: [{ name: 'torch', url: 'https://example.invalid/torch-2.9.1%2Brocm7.2.1-cp312-cp312-win_amd64.whl' }],
+    verificationCommand: ['-c', 'verify'], engine: engineInfo,
+  };
+  const cudaProfile = {
+    id: 'cuda-test-profile', backend: 'cuda', label: 'NVIDIA CUDA', envDir: 'engine/cuda-test',
+    wheels: [{ name: 'torch', url: 'https://example.invalid/torch-2.9.1%2Bcu128-cp312-cp312-win_amd64.whl' }],
+    verificationCommand: ['-c', 'verify'], engine: engineInfo,
+  };
+  await writeFile(path.join(bundleDir, 'bundle.json'), JSON.stringify({
+    schema: OFFLINE_SCHEMA, createdAt: '2026-01-01T00:00:00.000Z', runtimeId: null, backend: 'all', runtimes: ['rocm', 'cuda'],
+    engineVersion: '0.48.2', packs: {}, totalBytes: 0,
+    wheelsByBackend: {
+      rocm: { runtimeId: rocmProfile.id, dir: 'wheels/rocm', files: rocmWheels, bytes: 200 },
+      cuda: { runtimeId: cudaProfile.id, dir: 'wheels/cuda', files: cudaWheels, bytes: 100 },
+    },
+    engineZip: 'comfyui-0.48.2.zip', engineZipBytes: 10, getPip: 'get-pip.py',
+  }));
+  const bundle = readOfflineBundle(bundleDir);
+  const summary = offlineSummary(bundle);
+  assert.deepEqual(summary.backends, ['rocm', 'cuda']);
+  assert.equal(summary.wheels.count, 4);
+  assert.equal(summary.wheels.bytes, 300);
+  assert.equal(summary.wheelsByBackend.cuda.bytes, 100);
+
+  let networkCalls = 0;
+  const calls = [];
+  const runImpl = async (_command, args) => {
+    calls.push(args);
+    if (args[0] === '-m' && args[1] === 'pip' && args[2] === '--version') return { code: 0, stdout: 'pip 26', stderr: '' };
+    if (args[0] === '-m' && args[1] === 'pip' && args[2] === 'install') return { code: 0, stdout: '', stderr: '' };
+    if (args[0] === '-m' && args[1] === 'zipfile') {
+      const extractDir = args[args.length - 1];
+      const inner = path.join(extractDir, 'ComfyUI-0.48.2');
+      await mkdir(inner, { recursive: true });
+      await writeFile(path.join(inner, 'main.py'), '# fake\n');
+      await writeFile(path.join(inner, 'comfyui_version.py'), '__version__ = "0.48.2"\n');
+      return { code: 0, stdout: '', stderr: '' };
+    }
+    if (args[0] === '-c') return { code: 0, stdout: '2.9.1+cu128 True NVIDIA GeForce RTX 4080', stderr: '' };
+    throw new Error(`Unexpected command: ${args.join(' ')}`);
+  };
+  const runtime = createEngineRuntime({
+    dataRoot: temporary,
+    manifest: { runtimes: { rocm: rocmProfile, cuda: cudaProfile }, runtime: rocmProfile },
+    python: path.join(basePythonDir, 'python.exe'),
+    requirementsPath: path.join(temporary, 'requirements.txt'),
+    offlineDir: bundleDir, backend: 'cuda',
+    fetchImpl: async () => { networkCalls += 1; throw new Error('network must not be used'); },
+    runImpl,
+  });
+  await writeFile(path.join(temporary, 'requirements.txt'), 'demo==1.0\n');
+  const installed = await runtime.install();
+  assert.equal(installed.installed, true);
+  assert.equal(installed.verified, true);
+  assert.equal(networkCalls, 0);
+  const wheelCall = calls.find((args) => args.includes('install') && args.some((arg) => arg.includes('cu128')));
+  assert.ok(wheelCall, 'CUDA wheelhouse used on a CUDA PC');
+  assert.ok(wheelCall.some((arg) => arg.replace(/\\/g, '/').endsWith('wheels/cuda/torch-2.9.1+cu128-cp312-cp312-win_amd64.whl')));
+  assert.ok(wheelCall.includes('--no-index') && wheelCall.includes('--find-links'));
+  assert.equal(wheelCall.some((arg) => arg.includes('rocm')), false);
+});
+
 test('export-offline script builds a models-only bundle that the model store can install from', async (t) => {
   const temporary = await tempDir(t, 'v4-offline-export-');
   const dataRoot = path.join(temporary, 'data');

@@ -46,8 +46,8 @@ Options:
                        ltx-2.5-refine, ace-step-1.5, kokoro-82m.
   --exe <file>         Copy this portable ContentEngine exe into the output folder (ready-to-copy kit).
   --data-dir <folder>  Source v4 data dir (default: %LOCALAPPDATA%\\ContentEngineV4).
-  --backend <name>     GPU runtime wheelhouse to include: auto (default, detects this PC), cuda, rocm.
-                       Build a cuda kit for an NVIDIA target PC and a rocm kit for an AMD target PC.
+  --backend <name>     GPU wheelhouses to include: all (default: AMD rocm + NVIDIA cuda, so one kit
+                       works on either PC), auto (this PC's GPU only), cuda, or rocm.
   --python <exe>       Python 3.12 interpreter used for pip download (default: installed engine env).
   --manifest <file>    Override v4/models.json (tests).
   --skip-wheels        Do not build the runtime wheelhouse / get-pip.py (models only kit).
@@ -114,13 +114,14 @@ async function main() {
   const manifestPath = path.resolve(option('manifest', path.join(ROOT, 'v4', 'models.json')));
   const manifest = await loadV4Manifest(manifestPath);
   const profiles = manifest.runtimes || { [manifest.runtime.backend || 'rocm']: manifest.runtime };
-  const requestedBackend = String(option('backend', 'auto')).toLowerCase();
+  const requestedBackend = String(option('backend', 'all')).toLowerCase();
   const detectedBackend = detectGpuBackend().backend;
-  const backend = requestedBackend === 'auto' || requestedBackend === ''
-    ? (profiles[detectedBackend] ? detectedBackend : (profiles.rocm ? 'rocm' : Object.keys(profiles)[0]))
-    : requestedBackend;
-  const runtimeProfile = profiles[backend];
-  if (!runtimeProfile) throw new Error(`Unknown or unsupported GPU backend "${backend}". Available: ${Object.keys(profiles).join(', ')}`);
+  let backends;
+  if (requestedBackend === 'all' || requestedBackend === 'both') backends = Object.keys(profiles);
+  else if (requestedBackend === 'auto' || requestedBackend === '') backends = [profiles[detectedBackend] ? detectedBackend : (profiles.rocm ? 'rocm' : Object.keys(profiles)[0])];
+  else backends = [requestedBackend];
+  for (const name of backends) if (!profiles[name]) throw new Error(`Unknown or unsupported GPU backend "${name}". Available: ${Object.keys(profiles).join(', ')}`);
+  const runtimeProfile = profiles[backends[0]];
   const dataRoot = path.resolve(option('data-dir', process.env.CONTENT_ENGINE_V4_DATA_DIR || path.join(process.env.LOCALAPPDATA || path.join(homedir(), 'AppData', 'Local'), 'ContentEngineV4')));
   const outDir = path.resolve(option('out', path.join(process.cwd(), 'ContentEngineOffline')));
   const packsArg = option('packs', 'all');
@@ -175,45 +176,53 @@ async function main() {
     log(`Pack ${packId}: ${formatBytes(packBytes)} ready (${entry.files.length} files).`);
   }
 
-  // 3. Runtime wheelhouse + get-pip.py + ComfyUI engine zip.
-  let wheelFiles = [];
-  let wheelsBytes = 0;
+  // 3. Runtime wheelhouses (one per GPU backend) + get-pip.py + ComfyUI engine zip.
+  const wheelsByBackend = {};
+  let totalWheelsBytes = 0;
   let engineZipName = null;
   let engineZipBytes = 0;
   let getPipName = null;
   const skipWheels = flag('skip-wheels');
   const skipEngine = flag('skip-engine');
   if (!skipWheels || !skipEngine) {
-    log(`Runtime backend for this kit: ${backend} (${runtimeProfile.id})`);
-    const python = findPython312(option('python', null), dataRoot, runtimeProfile, Object.values(profiles));
+    log(`Runtime wheelhouses for this kit: ${backends.map((name) => `${name} (${profiles[name].id})`).join(', ')}`);
+    const python = findPython312(option('python', null), runtimeProfile, Object.values(profiles));
     if (!python) throw new Error('Python 3.12 with pip was not found. Install the engine runtime on this machine first (Models page) or pass --python <python312.exe>, or use --skip-wheels --skip-engine for a models-only kit.');
     log(`Using Python for downloads: ${python.exe}`);
     if (!skipWheels) {
-      const wheelsDir = path.join(outDir, 'wheels');
-      await mkdir(wheelsDir, { recursive: true });
       const requirementsPath = path.join(path.dirname(manifestPath), 'engine', 'requirements.txt');
       if (!existsSync(requirementsPath)) throw new Error(`Requirements file not found: ${requirementsPath}`);
-      const wheelUrls = runtimeProfile.wheels.map((wheel) => wheel.url);
-      log(`Downloading ${runtimeProfile.label || backend} wheels + PyPI dependencies into wheels/ (several GB, pip progress below)…`);
-      const download = spawnSync(python.command, [
-        ...python.args, '-m', 'pip', 'download', '--dest', wheelsDir, '--disable-pip-version-check',
-        ...wheelUrls, '-r', requirementsPath,
-        'pip', 'setuptools', 'wheel', 'hatchling', 'flit-core', 'poetry-core',
-      ], { stdio: 'inherit', windowsHide: true });
-      if (download.status !== 0) throw new Error('pip download failed. Check the network connection and re-run export (already downloaded files are reused).');
-      // Normalise the expected runtime wheel filenames (e.g. torch-2.9.1+rocm7.2.1-cp312-cp312-win_amd64.whl).
-      const present = readdirSync(wheelsDir);
-      for (const wheel of runtimeProfile.wheels) {
-        const expected = decodeWheelFileName(wheel.url);
-        if (present.includes(expected)) continue;
-        const prefix = `${expected.split('-')[0]}-`;
-        const matches = present.filter((name) => name.toLowerCase().startsWith(prefix.toLowerCase()) && /\.(whl|tar\.gz)$/i.test(name));
-        if (matches.length === 1 && !present.includes(expected)) {
-          await copyFile(path.join(wheelsDir, matches[0]), path.join(wheelsDir, expected));
-          log(`Saved runtime wheel as ${expected}`);
-        } else if (!present.includes(expected)) {
-          throw new Error(`Expected runtime wheel ${expected} was not found in wheels/. Found similar: ${matches.join(', ') || 'none'}`);
+      for (const backend of backends) {
+        const profile = profiles[backend];
+        const wheelsDir = path.join(outDir, 'wheels', backend);
+        await mkdir(wheelsDir, { recursive: true });
+        const wheelUrls = profile.wheels.map((wheel) => wheel.url);
+        log(`Downloading ${profile.label || backend} wheels + PyPI dependencies into wheels/${backend}/ (several GB, pip progress below)…`);
+        const download = spawnSync(python.command, [
+          ...python.args, '-m', 'pip', 'download', '--dest', wheelsDir, '--disable-pip-version-check',
+          ...wheelUrls, '-r', requirementsPath,
+          'pip', 'setuptools', 'wheel', 'hatchling', 'flit-core', 'poetry-core',
+        ], { stdio: 'inherit', windowsHide: true });
+        if (download.status !== 0) throw new Error(`pip download failed for ${backend}. Check the network connection and re-run export (already downloaded files are reused).`);
+        // Normalise the expected runtime wheel filenames (e.g. torch-2.9.1+rocm7.2.1-cp312-cp312-win_amd64.whl).
+        const present = readdirSync(wheelsDir);
+        for (const wheel of profile.wheels) {
+          const expected = decodeWheelFileName(wheel.url);
+          if (present.includes(expected)) continue;
+          const prefix = `${expected.split('-')[0]}-`;
+          const matches = present.filter((name) => name.toLowerCase().startsWith(prefix.toLowerCase()) && /\.(whl|tar\.gz)$/i.test(name));
+          if (matches.length === 1 && !present.includes(expected)) {
+            await copyFile(path.join(wheelsDir, matches[0]), path.join(wheelsDir, expected));
+            log(`Saved runtime wheel as ${expected}`);
+          } else if (!present.includes(expected)) {
+            throw new Error(`Expected runtime wheel ${expected} was not found in wheels/${backend}/. Found similar: ${matches.join(', ') || 'none'}`);
+          }
         }
+        const files = readdirSync(wheelsDir).sort();
+        const bytes = files.reduce((sum, name) => sum + (statSync(path.join(wheelsDir, name), { throwIfNoEntry: false })?.size || 0), 0);
+        wheelsByBackend[backend] = { runtimeId: profile.id, dir: `wheels/${backend}`, files, bytes };
+        totalWheelsBytes += bytes;
+        log(`Wheelhouse ${backend}: ${files.length} files, ${formatBytes(bytes)}.`);
       }
       const pipTarget = path.join(outDir, 'get-pip.py');
       if (!existsSync(pipTarget)) {
@@ -221,9 +230,6 @@ async function main() {
         await pythonDownload(python, 'https://bootstrap.pypa.io/get-pip.py', pipTarget);
       }
       getPipName = 'get-pip.py';
-      wheelFiles = readdirSync(wheelsDir).sort();
-      wheelsBytes = wheelFiles.reduce((sum, name) => sum + (statSync(path.join(wheelsDir, name), { throwIfNoEntry: false })?.size || 0), 0);
-      log(`Wheelhouse: ${wheelFiles.length} files, ${formatBytes(wheelsBytes)}.`);
     }
     if (!skipEngine) {
       const version = runtimeProfile.engine.version;
@@ -245,26 +251,29 @@ async function main() {
   }
 
   // 4. bundle.json + README.
+  const singleBackend = backends.length === 1 ? backends[0] : null;
   const bundle = {
     schema: OFFLINE_SCHEMA, createdAt: new Date().toISOString(), generator: 'content-engine-v4 export-offline',
-    runtimeId: runtimeProfile.id, backend, engineVersion: runtimeProfile.engine.version,
+    runtimeId: singleBackend ? profiles[singleBackend].id : null, backend: singleBackend || 'all', runtimes: backends,
+    engineVersion: runtimeProfile.engine.version,
     packs, totalBytes: totalModelBytes,
-    wheels: wheelFiles, wheelsBytes, engineZip: engineZipName, engineZipBytes, getPip: getPipName,
+    wheelsByBackend, wheelsBytes: totalWheelsBytes, engineZip: engineZipName, engineZipBytes, getPip: getPipName,
   };
   await writeFile(path.join(outDir, 'bundle.json'), `${JSON.stringify(bundle, null, 2)}\n`, 'utf8');
   const readme = [
     'Content Engine v4 — Offline Kit', '================================', '',
     `Created: ${bundle.createdAt}`,
-    `GPU runtime backend: ${runtimeProfile.label || backend} (${runtimeProfile.id}) — the target PC needs a matching ${backend === 'cuda' ? 'NVIDIA (CUDA 12.8)' : 'AMD (ROCm 7.2.1)'} GPU and driver.`,
+    `Runtime backends included: ${backends.map((name) => `${profiles[name].label || name} (${profiles[name].id})`).join(', ')}.`,
+    "The app auto-detects the target PC's GPU (AMD ROCm 7.2.1 or NVIDIA CUDA 12.8) and uses the matching wheelhouse — one kit works on either.",
     `Model packs: ${Object.entries(packs).map(([id, entry]) => `${id} (${formatBytes(entry.totalBytes)})`).join(', ') || 'none'}`,
     `Models total: ${formatBytes(totalModelBytes)}`,
-    `Runtime wheelhouse: ${wheelFiles.length ? `${wheelFiles.length} files (${formatBytes(wheelsBytes)})` : 'not included'}`,
+    `Runtime wheelhouses: ${backends.map((name) => `${name} ${wheelsByBackend[name]?.files.length || 0} files (${formatBytes(wheelsByBackend[name]?.bytes || 0)})`).join(', ') || 'not included'}`,
     `Engine archive: ${engineZipName || 'not included'}`,
     '', 'How to use on another Windows PC (no internet needed):',
     '  1. Copy this whole folder to the other PC (USB/external drive).',
     '  2. If the portable ContentEngine-<version>.exe is in this folder, run it. Otherwise put the exe in this folder next to bundle.json.',
-    '  3. Open Models. The page shows "Offline bundle detected".',
-    '  4. Install the engine runtime (uses the local wheelhouse + ComfyUI zip; needs your AMD GPU/driver).',
+    '  3. Open Models. The page shows "Offline bundle detected" with the detected GPU backend (AMD ROCm or NVIDIA CUDA).',
+    "  4. Install the engine runtime (uses the local wheelhouse for this PC's GPU + the ComfyUI zip; needs the matching AMD/NVIDIA driver).",
     '  5. Accept the model licences (LTX-2.x) on their cards, then click "Install all from offline bundle".',
     '     Packs install by copying/verifying from models/ — no HuggingFace token, no internet.',
     '  6. Optional: set CONTENT_ENGINE_OFFLINE_DIR to this folder if the exe lives elsewhere.',
@@ -292,9 +301,9 @@ async function main() {
     log(`Portable exe ready: ${target}`);
   }
 
-  const grandTotal = totalModelBytes + wheelsBytes + engineZipBytes;
+  const grandTotal = totalModelBytes + totalWheelsBytes + engineZipBytes;
   log(`Done: ${outDir}`);
-  log(`Kit size: ${formatBytes(grandTotal)} (models ${formatBytes(totalModelBytes)}, wheels ${formatBytes(wheelsBytes)}, engine ${formatBytes(engineZipBytes)})`);
+  log(`Kit size: ${formatBytes(grandTotal)} (models ${formatBytes(totalModelBytes)}, wheels ${formatBytes(totalWheelsBytes)}, engine ${formatBytes(engineZipBytes)})`);
   log('Copy the folder to another PC, run the exe inside it, then Models → Install engine runtime → accept licences → Install all from offline bundle.');
 }
 

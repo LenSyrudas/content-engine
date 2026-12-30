@@ -53,20 +53,45 @@ export function offlineSummary(bundle) {
   if (!bundle) return { available: false };
   const packs = Object.keys(bundle.packs || {});
   const warnings = [];
-  if (!existsSync(path.join(bundle.dir, 'wheels'))) warnings.push('Runtime wheelhouse (wheels/) is missing — runtime install will need internet.');
-  else if (!bundle.wheels || bundle.wheels.length === 0) warnings.push('Runtime wheelhouse (wheels/) is empty.');
+  const perBackend = bundle.wheelsByBackend && typeof bundle.wheelsByBackend === 'object' ? bundle.wheelsByBackend : null;
+  let backends;
+  let wheelsByBackend = null;
+  let wheelCount = 0;
+  let wheelBytes = 0;
+  if (perBackend) {
+    backends = Object.keys(perBackend);
+    wheelsByBackend = {};
+    for (const name of backends) {
+      const entry = perBackend[name];
+      const dir = entry.dir || path.join('wheels', name);
+      const present = existsSync(path.join(bundle.dir, dir));
+      wheelCount += entry.files?.length || 0;
+      wheelBytes += Number(entry.bytes) || 0;
+      wheelsByBackend[name] = { runtimeId: entry.runtimeId || null, files: entry.files?.length || 0, bytes: Number(entry.bytes) || 0, present };
+      if (!present || !(entry.files?.length)) warnings.push(`Runtime wheelhouse for ${name} (${dir}/) is missing — ${name} runtime install will need internet.`);
+    }
+    if (!backends.length) warnings.push('No runtime wheelhouses are included — runtime install will need internet.');
+  } else {
+    const backend = bundle.backend || (String(bundle.runtimeId || '').startsWith('cuda') ? 'cuda' : 'rocm');
+    backends = [backend];
+    wheelCount = Array.isArray(bundle.wheels) ? bundle.wheels.length : 0;
+    wheelBytes = Number(bundle.wheelsBytes) || 0;
+    if (!existsSync(path.join(bundle.dir, 'wheels'))) warnings.push('Runtime wheelhouse (wheels/) is missing — runtime install will need internet.');
+    else if (!wheelCount) warnings.push('Runtime wheelhouse (wheels/) is empty.');
+  }
   if (!bundle.engineZip || !existsSync(path.join(bundle.dir, bundle.engineZip))) warnings.push('ComfyUI engine archive is missing — runtime install will need internet.');
-  const backend = bundle.backend || (String(bundle.runtimeId || '').startsWith('cuda') ? 'cuda' : 'rocm');
   return {
     available: true,
     dir: bundle.dir,
     createdAt: bundle.createdAt || null,
     runtimeId: bundle.runtimeId || null,
-    backend,
+    backend: bundle.backend || (backends.length === 1 ? backends[0] : 'all'),
+    backends,
     engineVersion: bundle.engineVersion || null,
     packs,
     totalBytes: Number(bundle.totalBytes || 0),
-    wheels: { available: Array.isArray(bundle.wheels) && bundle.wheels.length > 0, count: bundle.wheels?.length || 0, bytes: Number(bundle.wheelsBytes || 0) },
+    wheels: { available: wheelCount > 0, count: wheelCount, bytes: wheelBytes, backends },
+    wheelsByBackend,
     engineZip: bundle.engineZip && existsSync(path.join(bundle.dir, bundle.engineZip)) ? bundle.engineZip : null,
     getPip: bundle.getPip && existsSync(path.join(bundle.dir, bundle.getPip)) ? bundle.getPip : null,
     warnings,

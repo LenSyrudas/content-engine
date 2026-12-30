@@ -252,10 +252,20 @@ export function createEngineRuntime({
     if (marker.runtimeId !== runtimeSpec.id) marker = { runtimeId: runtimeSpec.id };
     const digest = await requirementsDigest();
     const offline = resolveOffline();
-    const offlineWheelsDir = offline?.wheels?.length && existsSync(path.join(offline.dir, 'wheels')) ? path.join(offline.dir, 'wheels') : null;
+    const offlineBackendEntry = offline?.wheelsByBackend?.[runtimeBackend] || null;
+    const offlineWheelsRel = offlineBackendEntry
+      ? (offlineBackendEntry.dir || path.join('wheels', runtimeBackend))
+      : (Array.isArray(offline?.wheels) && offline.wheels.length ? 'wheels' : null);
+    const offlineWheelsDir = offlineWheelsRel && existsSync(path.join(offline.dir, offlineWheelsRel)) ? path.join(offline.dir, offlineWheelsRel) : null;
     const offlineEngineZip = offline?.engineZip && existsSync(path.join(offline.dir, offline.engineZip)) ? path.join(offline.dir, offline.engineZip) : null;
     const offlineGetPip = offline?.getPip && existsSync(path.join(offline.dir, offline.getPip)) ? path.join(offline.dir, offline.getPip) : null;
     const offlineLabel = offlineWheelsDir ? ` (offline bundle: ${offline.dir})` : '';
+    const declaredWheelBackends = offline?.wheelsByBackend ? Object.keys(offline.wheelsByBackend) : [];
+    const offlineWheelMismatch = Boolean(offline && declaredWheelBackends.length && !offlineWheelsDir);
+    if (offlineWheelMismatch) {
+      if (!offlineBackendEntry) throw new Error(`Offline bundle has runtime wheels for ${declaredWheelBackends.join(', ')} but not ${runtimeBackend}. Re-export with --backend all (or --backend ${runtimeBackend}).`);
+      throw new Error(`Offline bundle wheelhouse folder for ${runtimeBackend} is missing (${offlineWheelsRel}). Re-export the offline bundle.`);
+    }
     if (offlineWheelsDir && offline?.runtimeId && offline.runtimeId !== runtimeSpec.id) {
       throw new Error(`Offline bundle was built for ${offline.runtimeId}, but this PC uses ${runtimeSpec.id} (${runtimeBackend}). Re-export the offline kit with --backend ${runtimeBackend}, or remove the wheelhouse for this backend.`);
     }

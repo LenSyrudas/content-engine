@@ -320,12 +320,12 @@ export default function ModelsPage({ state, refreshState }) {
           </div>
           <p className="muted">Folder: <span className="mono">{offline.dir}</span></p>
           <p className="muted">
-            {offlinePacks.length} model pack{offlinePacks.length === 1 ? '' : 's'} ({formatBytes(offline.totalBytes)}) · runtime wheels {offline.wheels?.count || 0} files ({formatBytes(offline.wheels?.bytes || 0)}){offline.backend ? ` (${offline.backend === 'cuda' ? 'NVIDIA CUDA' : 'AMD ROCm'})` : ''} · engine archive {offline.engineZip || 'missing'}
+            {offlinePacks.length} model pack{offlinePacks.length === 1 ? '' : 's'} ({formatBytes(offline.totalBytes)}) · runtime wheelhouses: {(offline.wheels?.backends || []).map((name) => `${name === 'cuda' ? 'NVIDIA CUDA' : 'AMD ROCm'} ${formatBytes(offline.wheelsByBackend?.[name]?.bytes || 0)}`).join(' + ') || 'none'} · engine archive {offline.engineZip || 'missing'}
           </p>
           <p className="muted">Installs copy from the local bundle instead of downloading. Model licences still need to be accepted below; no HuggingFace token is needed for bundled packs.</p>
           {(offline.warnings || []).map((warning) => <p className="pack-warning" key={warning}>{warning}</p>)}
-          {offline.runtimeId && runtime?.runtimeId && offline.runtimeId !== runtime.runtimeId ? (
-            <p className="pack-warning">This offline bundle&apos;s runtime is {offline.runtimeId}, but this PC uses {runtime.runtimeId} ({runtime.backend === 'cuda' ? 'NVIDIA CUDA' : 'AMD ROCm'}). Re-export the kit with --backend {runtime.backend} to install the runtime offline on this PC (model files are shared and still usable).</p>
+          {runtime?.backend && offline.available && ((offline.wheels?.backends || []).length ? !(offline.wheels.backends || []).includes(runtime.backend) : (offline.runtimeId && runtime.runtimeId && offline.runtimeId !== runtime.runtimeId)) ? (
+            <p className="pack-warning">This offline bundle has runtime wheels for {(offline.wheels?.backends || []).join(', ') || 'another GPU vendor'}, but this PC uses {runtime.backend === 'cuda' ? 'NVIDIA CUDA' : 'AMD ROCm'}. Re-export the kit with --backend all (or --backend {runtime.backend}) to install the runtime offline on this PC — model files are shared and still usable.</p>
           ) : null}
           {bulkCurrent?.job ? (
             <div>
