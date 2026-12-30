@@ -204,6 +204,14 @@ Project: `a-lighthouse-keeper-opens-the-lantern-b3e3f690` under `%LOCALAPPDATA%\
   - Dialogue is extracted per beat so spoken lines land on the beat that contains them; keyframe prompt joining no longer leaves double periods.
 - Tests: new planner tests for progressive arc stages (4 and 5 shots, unique beats, original action once), compound-action splitting with inherited subjects/dialogue, and sentence grouping; **53 v4 tests pass.**
 
+## Phase 4.4 status (NVIDIA CUDA support — alpha.18)
+
+- `v4/models.json` now has `runtimes`: `rocm` (`rocm-windows-7.2.1-py312`, unchanged) and `cuda` (`cuda-windows-cu128-py312`, PyTorch 2.9.1+cu128 / torchvision 0.24.1+cu128 / torchaudio 2.9.1+cu128 from `download.pytorch.org/whl/cu128`, env dir `engine/cuda-cu128`). `runtime` remains the ROCm profile for compatibility.
+- `v4/server/gpu.mjs`: backend auto-detection — `CONTENT_ENGINE_GPU_BACKEND=cuda|rocm` override, else `nvidia-smi`, else Windows `Win32_VideoController` names (NVIDIA → cuda, AMD/Radeon → rocm), else rocm. `createEngineRuntime` picks the profile (injectable `backend`/`detectBackend` for tests), reports `backend`, `label`, `gpu`, `driver`, `gpuDetected` in state, and uses the right env dir, wheel list and messages (CUDA install progress stage `torch`).
+- Offline kit: `export-offline.mjs --backend auto|cuda|rocm` selects the wheelhouse profile; `bundle.json` records `runtimeId` + `backend`; engine runtime refuses a backend-mismatched wheelhouse with a clear message; Models offline card shows backend and mismatch warning; model files stay backend-independent.
+- Models UI shows the detected backend (`AMD ROCm 7.2.1` / `NVIDIA CUDA 12.8`), uses `--backend`-specific labels; `STAGE_LABELS` covers CUDA wheel install; proof/film CLI messages are backend-neutral.
+- Tests: new `v4/tests/gpu.test.mjs` (env override, nvidia-smi, WMI NVIDIA/AMD, default) and a CUDA runtime test (auto-detect cuda profile, cu128 wheels, envDir `cuda-cu128`); manifest validation checks runtime profiles. **55 v4 tests pass.** NVIDIA hardware run (install CUDA runtime + render on an RTX GPU) is still to be verified by the user.
+
 ## Tests
 
 ```

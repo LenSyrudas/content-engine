@@ -166,7 +166,7 @@ export default function ModelsPage({ state, refreshState }) {
   const [runtimeTracked, setRuntimeTracked] = useTrackedJob((job) => {
     refreshState();
     if (job.status === 'error') setNotice({ type: 'error', text: `Engine runtime install failed: ${job.error || 'unknown error'}` });
-    else setNotice({ type: 'ok', text: 'ROCm engine runtime is installed and verified.' });
+    else setNotice({ type: 'ok', text: 'GPU engine runtime is installed and verified.' });
   });
   const packs = state?.models || [];
   const runtime = state?.runtime;
@@ -259,7 +259,7 @@ export default function ModelsPage({ state, refreshState }) {
     } catch (error) { setNotice({ type: 'error', text: error.message }); }
   }
   async function installRuntime(force) {
-    if (force && !window.confirm('Force reinstall the ROCm PyTorch runtime? This re-downloads several GB of wheels.')) return;
+    if (force && !window.confirm(`Force reinstall the ${runtime?.label || 'GPU'} PyTorch runtime? This re-downloads several GB of wheels.`)) return;
     setNotice(null);
     try {
       const { job } = await postJson('/api/v4/runtime/install', { force });
@@ -320,10 +320,13 @@ export default function ModelsPage({ state, refreshState }) {
           </div>
           <p className="muted">Folder: <span className="mono">{offline.dir}</span></p>
           <p className="muted">
-            {offlinePacks.length} model pack{offlinePacks.length === 1 ? '' : 's'} ({formatBytes(offline.totalBytes)}) · runtime wheels {offline.wheels?.count || 0} files ({formatBytes(offline.wheels?.bytes || 0)}) · engine archive {offline.engineZip || 'missing'}
+            {offlinePacks.length} model pack{offlinePacks.length === 1 ? '' : 's'} ({formatBytes(offline.totalBytes)}) · runtime wheels {offline.wheels?.count || 0} files ({formatBytes(offline.wheels?.bytes || 0)}){offline.backend ? ` (${offline.backend === 'cuda' ? 'NVIDIA CUDA' : 'AMD ROCm'})` : ''} · engine archive {offline.engineZip || 'missing'}
           </p>
           <p className="muted">Installs copy from the local bundle instead of downloading. Model licences still need to be accepted below; no HuggingFace token is needed for bundled packs.</p>
           {(offline.warnings || []).map((warning) => <p className="pack-warning" key={warning}>{warning}</p>)}
+          {offline.runtimeId && runtime?.runtimeId && offline.runtimeId !== runtime.runtimeId ? (
+            <p className="pack-warning">This offline bundle&apos;s runtime is {offline.runtimeId}, but this PC uses {runtime.runtimeId} ({runtime.backend === 'cuda' ? 'NVIDIA CUDA' : 'AMD ROCm'}). Re-export the kit with --backend {runtime.backend} to install the runtime offline on this PC (model files are shared and still usable).</p>
+          ) : null}
           {bulkCurrent?.job ? (
             <div>
               <p className="job-stage">Installing {bulkCurrent.label} from the offline bundle…</p>
@@ -347,12 +350,13 @@ export default function ModelsPage({ state, refreshState }) {
       <section className="card runtime-card">
         <div className="pack-head">
           <div>
-            <span className="eyebrow">Bundled runtime · ROCm 7.2.1 · Python 3.12</span>
+            <span className="eyebrow">Bundled runtime · {runtime?.label || 'GPU runtime'} · Python 3.12</span>
             <h3><Cpu size={20} /> Hidden engine runtime{state?.engine?.running ? ' — running' : ''}</h3>
           </div>
           <StatusPill tone={runtimeTone}>{runtimeLabel}</StatusPill>
         </div>
         <div className="runtime-grid">
+          <div><span>GPU backend</span><strong>{runtime?.backend === 'cuda' ? 'NVIDIA CUDA 12.8' : 'AMD ROCm 7.2.1'}{runtime?.gpuDetected?.source ? ` · detected via ${runtime.gpuDetected.source}` : ''}</strong></div>
           <div><span>Engine version</span><strong>{runtime?.engineVersion || runtime?.expectedEngineVersion || '0.48.2'}</strong></div>
           <div><span>GPU verification</span><strong>{runtime?.verification?.output?.replace(/\s+/g, ' ').slice(0, 120) || 'Not verified yet'}</strong></div>
           <div><span>Engine state</span><strong>{engine?.running ? 'Running on loopback' : engine?.starting ? 'Starting…' : 'Stopped (starts automatically when needed)'}</strong></div>

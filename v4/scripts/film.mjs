@@ -111,7 +111,7 @@ try {
   try {
     let runtimeState = await runtime.state();
     if (!runtimeState.installed || flag('install-runtime')) {
-      log('Preparing the ROCm 7.2.1 engine runtime (new requirements are installed incrementally)…');
+      log('Preparing the GPU engine runtime (AMD ROCm or NVIDIA CUDA; new requirements are installed incrementally)…');
       let lastStage = '';
       runtimeState = await runtime.install({
         force: flag('force-runtime'),
@@ -120,8 +120,8 @@ try {
         },
       });
     }
-    if (!runtimeState.installed) throw new Error('The ROCm engine runtime is not installed. Re-run with --install-runtime.');
-    if (!runtimeState.verified) throw new Error(`Runtime verification failed: ${runtimeState.verification?.error || 'unknown error'}`);
+    if (!runtimeState.installed) throw new Error('The v4 engine runtime is not installed. Re-run with --install-runtime.');
+    if (!runtimeState.verified) throw new Error(`Runtime verification failed (${runtimeState.label || runtimeState.backend || 'GPU'}): ${runtimeState.verification?.error || 'unknown error'}`);
 
     for (const packId of ['z-image-turbo', 'ltx-2.5', 'ace-step-1.5', 'kokoro-82m']) {
       const pack = await store.packState(packId);

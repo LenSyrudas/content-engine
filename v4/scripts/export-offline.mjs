@@ -14,6 +14,7 @@ import path from 'node:path';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
+import { detectGpuBackend } from '../server/gpu.mjs';
 import { loadV4Manifest } from '../server/model-store.mjs';
 import { decodeWheelFileName, OFFLINE_SCHEMA } from '../server/offline.mjs';
 
@@ -45,6 +46,8 @@ Options:
                        ltx-2.5-refine, ace-step-1.5, kokoro-82m.
   --exe <file>         Copy this portable ContentEngine exe into the output folder (ready-to-copy kit).
   --data-dir <folder>  Source v4 data dir (default: %LOCALAPPDATA%\\ContentEngineV4).
+  --backend <name>     GPU runtime wheelhouse to include: auto (default, detects this PC), cuda, rocm.
+                       Build a cuda kit for an NVIDIA target PC and a rocm kit for an AMD target PC.
   --python <exe>       Python 3.12 interpreter used for pip download (default: installed engine env).
   --manifest <file>    Override v4/models.json (tests).
   --skip-wheels        Do not build the runtime wheelhouse / get-pip.py (models only kit).
@@ -78,12 +81,15 @@ async function copyWithProgress(source, target, onProgress = null) {
   return copied;
 }
 
-function findPython312(explicit, dataRoot, manifest) {
+function findPython312(explicit, dataRoot, runtimeProfile, allProfiles = []) {
   const candidates = [];
   if (explicit) candidates.push({ command: explicit, args: [] });
   if (process.env.CONTENT_ENGINE_PYTHON) candidates.push({ command: process.env.CONTENT_ENGINE_PYTHON, args: [] });
-  const envPython = path.join(dataRoot, 'v4', 'engine', manifest.runtime.envDir, 'python.exe');
-  if (existsSync(envPython)) candidates.push({ command: envPython, args: [] });
+  for (const profile of [runtimeProfile, ...allProfiles]) {
+    if (!profile?.envDir) continue;
+    const envPython = path.join(dataRoot, 'v4', 'engine', profile.envDir, 'python.exe');
+    if (existsSync(envPython)) candidates.push({ command: envPython, args: [] });
+  }
   candidates.push({ command: 'python', args: [] }, { command: 'py', args: ['-3.12'] });
   for (const candidate of candidates) {
     const probe = spawnSync(candidate.command, [...candidate.args, '-c', 'import sys, platform; print(sys.executable); print(sys.version_info[0]); print(sys.version_info[1]); print(platform.machine())'], { encoding: 'utf8', windowsHide: true, timeout: 15000 });
@@ -107,6 +113,14 @@ async function main() {
   if (flag('help') || argv.length === 0) { usage(); process.exit(0); }
   const manifestPath = path.resolve(option('manifest', path.join(ROOT, 'v4', 'models.json')));
   const manifest = await loadV4Manifest(manifestPath);
+  const profiles = manifest.runtimes || { [manifest.runtime.backend || 'rocm']: manifest.runtime };
+  const requestedBackend = String(option('backend', 'auto')).toLowerCase();
+  const detectedBackend = detectGpuBackend().backend;
+  const backend = requestedBackend === 'auto' || requestedBackend === ''
+    ? (profiles[detectedBackend] ? detectedBackend : (profiles.rocm ? 'rocm' : Object.keys(profiles)[0]))
+    : requestedBackend;
+  const runtimeProfile = profiles[backend];
+  if (!runtimeProfile) throw new Error(`Unknown or unsupported GPU backend "${backend}". Available: ${Object.keys(profiles).join(', ')}`);
   const dataRoot = path.resolve(option('data-dir', process.env.CONTENT_ENGINE_V4_DATA_DIR || path.join(process.env.LOCALAPPDATA || path.join(homedir(), 'AppData', 'Local'), 'ContentEngineV4')));
   const outDir = path.resolve(option('out', path.join(process.cwd(), 'ContentEngineOffline')));
   const packsArg = option('packs', 'all');
@@ -170,7 +184,8 @@ async function main() {
   const skipWheels = flag('skip-wheels');
   const skipEngine = flag('skip-engine');
   if (!skipWheels || !skipEngine) {
-    const python = findPython312(option('python', null), dataRoot, manifest);
+    log(`Runtime backend for this kit: ${backend} (${runtimeProfile.id})`);
+    const python = findPython312(option('python', null), dataRoot, runtimeProfile, Object.values(profiles));
     if (!python) throw new Error('Python 3.12 with pip was not found. Install the engine runtime on this machine first (Models page) or pass --python <python312.exe>, or use --skip-wheels --skip-engine for a models-only kit.');
     log(`Using Python for downloads: ${python.exe}`);
     if (!skipWheels) {
@@ -178,8 +193,8 @@ async function main() {
       await mkdir(wheelsDir, { recursive: true });
       const requirementsPath = path.join(path.dirname(manifestPath), 'engine', 'requirements.txt');
       if (!existsSync(requirementsPath)) throw new Error(`Requirements file not found: ${requirementsPath}`);
-      const wheelUrls = manifest.runtime.wheels.map((wheel) => wheel.url);
-      log('Downloading ROCm 7.2.1 wheels + PyPI dependencies into wheels/ (several GB, pip progress below)…');
+      const wheelUrls = runtimeProfile.wheels.map((wheel) => wheel.url);
+      log(`Downloading ${runtimeProfile.label || backend} wheels + PyPI dependencies into wheels/ (several GB, pip progress below)…`);
       const download = spawnSync(python.command, [
         ...python.args, '-m', 'pip', 'download', '--dest', wheelsDir, '--disable-pip-version-check',
         ...wheelUrls, '-r', requirementsPath,
@@ -188,7 +203,7 @@ async function main() {
       if (download.status !== 0) throw new Error('pip download failed. Check the network connection and re-run export (already downloaded files are reused).');
       // Normalise the expected runtime wheel filenames (e.g. torch-2.9.1+rocm7.2.1-cp312-cp312-win_amd64.whl).
       const present = readdirSync(wheelsDir);
-      for (const wheel of manifest.runtime.wheels) {
+      for (const wheel of runtimeProfile.wheels) {
         const expected = decodeWheelFileName(wheel.url);
         if (present.includes(expected)) continue;
         const prefix = `${expected.split('-')[0]}-`;
@@ -211,7 +226,7 @@ async function main() {
       log(`Wheelhouse: ${wheelFiles.length} files, ${formatBytes(wheelsBytes)}.`);
     }
     if (!skipEngine) {
-      const version = manifest.runtime.engine.version;
+      const version = runtimeProfile.engine.version;
       const cached = path.join(dataRoot, 'v4', 'engine', 'downloads', `comfyui-${version}.zip`);
       const targetName = `comfyui-${version}.zip`;
       const target = path.join(outDir, targetName);
@@ -221,7 +236,7 @@ async function main() {
         await copyFile(cached, target);
       } else {
         log(`Downloading ComfyUI ${version} source archive…`);
-        await pythonDownload(python, manifest.runtime.engine.url, target);
+        await pythonDownload(python, runtimeProfile.engine.url, target);
       }
       engineZipName = targetName;
       engineZipBytes = statSync(target).size;
@@ -232,7 +247,7 @@ async function main() {
   // 4. bundle.json + README.
   const bundle = {
     schema: OFFLINE_SCHEMA, createdAt: new Date().toISOString(), generator: 'content-engine-v4 export-offline',
-    runtimeId: manifest.runtime.id, engineVersion: manifest.runtime.engine.version,
+    runtimeId: runtimeProfile.id, backend, engineVersion: runtimeProfile.engine.version,
     packs, totalBytes: totalModelBytes,
     wheels: wheelFiles, wheelsBytes, engineZip: engineZipName, engineZipBytes, getPip: getPipName,
   };
@@ -240,6 +255,7 @@ async function main() {
   const readme = [
     'Content Engine v4 — Offline Kit', '================================', '',
     `Created: ${bundle.createdAt}`,
+    `GPU runtime backend: ${runtimeProfile.label || backend} (${runtimeProfile.id}) — the target PC needs a matching ${backend === 'cuda' ? 'NVIDIA (CUDA 12.8)' : 'AMD (ROCm 7.2.1)'} GPU and driver.`,
     `Model packs: ${Object.entries(packs).map(([id, entry]) => `${id} (${formatBytes(entry.totalBytes)})`).join(', ') || 'none'}`,
     `Models total: ${formatBytes(totalModelBytes)}`,
     `Runtime wheelhouse: ${wheelFiles.length ? `${wheelFiles.length} files (${formatBytes(wheelsBytes)})` : 'not included'}`,

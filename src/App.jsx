@@ -50,7 +50,7 @@ export default function App() {
   const engine = state?.engine;
   const engineTone = engine?.running ? 'ok' : runtime?.installed ? (runtime.verified ? 'idle' : 'warn') : 'muted';
   const engineText = engine?.running
-    ? 'Engine running · ROCm ready'
+    ? `Engine running · ${runtime?.backend === 'cuda' ? 'CUDA' : 'ROCm'} ready`
     : runtime?.installed
       ? (runtime.verified ? 'Engine ready (starts on demand)' : 'Engine installed · GPU unverified')
       : 'Engine not installed';

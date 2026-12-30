@@ -56,11 +56,13 @@ export function offlineSummary(bundle) {
   if (!existsSync(path.join(bundle.dir, 'wheels'))) warnings.push('Runtime wheelhouse (wheels/) is missing — runtime install will need internet.');
   else if (!bundle.wheels || bundle.wheels.length === 0) warnings.push('Runtime wheelhouse (wheels/) is empty.');
   if (!bundle.engineZip || !existsSync(path.join(bundle.dir, bundle.engineZip))) warnings.push('ComfyUI engine archive is missing — runtime install will need internet.');
+  const backend = bundle.backend || (String(bundle.runtimeId || '').startsWith('cuda') ? 'cuda' : 'rocm');
   return {
     available: true,
     dir: bundle.dir,
     createdAt: bundle.createdAt || null,
     runtimeId: bundle.runtimeId || null,
+    backend,
     engineVersion: bundle.engineVersion || null,
     packs,
     totalBytes: Number(bundle.totalBytes || 0),

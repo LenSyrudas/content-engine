@@ -6,6 +6,7 @@ import path from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
+import { detectGpuBackend } from './gpu.mjs';
 import { decodeWheelFileName, detectOfflineDir, offlineSummary, readOfflineBundle } from './offline.mjs';
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -115,16 +116,24 @@ async function readMarker(markerPath) {
 }
 
 /**
- * Manages the bundled v4 Python 3.12 + ROCm PyTorch + headless engine runtime.
- * Everything lives under `<dataRoot>/v4/engine`; the user never installs or configures it.
+ * Manages the bundled v4 Python 3.12 + PyTorch (AMD ROCm or NVIDIA CUDA profile, auto-detected)
+ * + headless engine runtime. Everything lives under `<dataRoot>/v4/engine`; the user never
+ * installs or configures it.
  */
 export function createEngineRuntime({
   dataRoot, manifest, python, requirementsPath, fetchImpl = (...args) => fetch(...args), runImpl = defaultRun, offlineDir = undefined,
+  backend = null, detectBackend = detectGpuBackend,
 }) {
   if (!dataRoot) throw new Error('createEngineRuntime requires dataRoot.');
   if (!manifest?.runtime) throw new Error('createEngineRuntime requires a v4 manifest with runtime info.');
   if (!python) throw new Error('createEngineRuntime requires the bundled base python path.');
-  const runtimeSpec = manifest.runtime;
+  const runtimes = manifest.runtimes || { [manifest.runtime.backend || 'rocm']: manifest.runtime };
+  const forcedBackend = backend ? { backend: String(backend).toLowerCase(), gpuName: null, source: 'option' } : null;
+  const detected = forcedBackend || (detectBackend ? detectBackend() : { backend: 'rocm', gpuName: null, source: 'default' });
+  const selectedBackend = runtimes[detected.backend] ? detected.backend : (runtimes.rocm ? 'rocm' : Object.keys(runtimes)[0]);
+  const runtimeSpec = runtimes[selectedBackend] || manifest.runtime;
+  const runtimeBackend = runtimeSpec.backend || selectedBackend;
+  const gpuInfo = { backend: runtimeBackend, gpuName: detected.gpuName || null, source: detected.source || 'auto' };
   const v4Root = path.join(dataRoot, 'v4');
   const engineRoot = path.join(v4Root, 'engine');
   const envDir = path.join(v4Root, runtimeSpec.envDir);
@@ -169,6 +178,11 @@ export function createEngineRuntime({
     const requirementsInstalled = Boolean(reuse && marker.requirementsInstalled && digest && marker.requirementsHash === digest);
     return {
       runtimeId: runtimeSpec.id,
+      backend: runtimeBackend,
+      label: runtimeSpec.label || (runtimeBackend === 'cuda' ? 'NVIDIA CUDA' : 'AMD ROCm'),
+      gpu: runtimeSpec.gpu,
+      driver: runtimeSpec.driver,
+      gpuDetected: gpuInfo,
       envDir,
       engineDir,
       envPython,
@@ -220,10 +234,11 @@ export function createEngineRuntime({
       await install();
       current = await state();
     }
-    if (!current.installed) throw new Error('The v4 ROCm engine runtime is not installed. Install it from the Models page (bundled engine setup) first.');
+    if (!current.installed) throw new Error(`The v4 engine runtime (${runtimeSpec.label || runtimeBackend}) is not installed. Install it from the Models page (bundled engine setup) first.`);
     const verification = await verify();
     if (!verification.verified) {
-      throw new Error(`ROCm PyTorch could not use the GPU on this machine. Required: Windows 11, AMD Radeon RX 9070 XT (RDNA4), AMD driver 26.2.2+ and Python 3.12 ROCm wheels. ${verification.error || ''}`.trim());
+      const stack = runtimeBackend === 'cuda' ? 'CUDA PyTorch' : 'ROCm PyTorch';
+      throw new Error(`${stack} could not use the GPU on this machine. Required: Windows 11, ${runtimeSpec.gpu}, ${runtimeSpec.driver}, Python 3.12. ${verification.error || ''}`.trim());
     }
     return verification;
   }
@@ -241,6 +256,10 @@ export function createEngineRuntime({
     const offlineEngineZip = offline?.engineZip && existsSync(path.join(offline.dir, offline.engineZip)) ? path.join(offline.dir, offline.engineZip) : null;
     const offlineGetPip = offline?.getPip && existsSync(path.join(offline.dir, offline.getPip)) ? path.join(offline.dir, offline.getPip) : null;
     const offlineLabel = offlineWheelsDir ? ` (offline bundle: ${offline.dir})` : '';
+    if (offlineWheelsDir && offline?.runtimeId && offline.runtimeId !== runtimeSpec.id) {
+      throw new Error(`Offline bundle was built for ${offline.runtimeId}, but this PC uses ${runtimeSpec.id} (${runtimeBackend}). Re-export the offline kit with --backend ${runtimeBackend}, or remove the wheelhouse for this backend.`);
+    }
+    const torchStage = runtimeBackend === 'cuda' ? 'torch' : 'rocm';
 
     // 1. Isolated Python 3.12 runtime copied from the bundled interpreter.
     if (!existsSync(envPython)) {
@@ -268,9 +287,9 @@ export function createEngineRuntime({
       }
     }
 
-    // 3. AMD ROCm 7.2.1 PyTorch wheels (the official Windows pip packages).
+    // 3. PyTorch wheels for the detected GPU backend (AMD ROCm 7.2.1 or NVIDIA CUDA 12.8).
     if (force || !marker.wheelsInstalled) {
-      report(onProgress, 'rocm', 10, `Installing ROCm 7.2.1 PyTorch wheels (several GB, one time)…${offlineLabel}`);
+      report(onProgress, torchStage, 10, `Installing ${runtimeSpec.label || (runtimeBackend === 'cuda' ? 'CUDA' : 'ROCm')} PyTorch wheels (several GB, one time)…${offlineLabel}`);
       // A forced reinstall replaces the wheel files and regenerates pip console-script launchers
       // (Scripts\offload-arch.exe embeds the absolute python path and goes stale if the env moved).
       const forceArgs = force ? ['--force-reinstall', '--no-deps'] : [];
@@ -283,7 +302,7 @@ export function createEngineRuntime({
       } else {
         wheelArgs = runtimeSpec.wheels.map((wheel) => wheel.url);
       }
-      await run(envPython, ['-m', 'pip', 'install', '--disable-pip-version-check', '--no-cache-dir', ...forceArgs, ...wheelArgs], { label: 'ROCm PyTorch install', signal });
+      await run(envPython, ['-m', 'pip', 'install', '--disable-pip-version-check', '--no-cache-dir', ...forceArgs, ...wheelArgs], { label: `${runtimeBackend === 'cuda' ? 'CUDA' : 'ROCm'} PyTorch install`, signal });
       marker.wheelsInstalled = true;
       await writeFile(markerPath, JSON.stringify(marker, null, 2));
     }

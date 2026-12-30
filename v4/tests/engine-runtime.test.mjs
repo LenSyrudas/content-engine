@@ -42,7 +42,7 @@ test('ROCm engine runtime installs the isolated env, wheels, requirements and pi
     if (url.includes('codeload.github.com')) return new Response(Buffer.from('PK fake zip bytes'), { status: 200, headers: { 'content-length': '17' } });
     return new Response('not found', { status: 404 });
   };
-  const runtime = createEngineRuntime({ dataRoot: temporary, manifest, python: path.join(basePythonDir, 'python.exe'), fetchImpl, runImpl });
+  const runtime = createEngineRuntime({ dataRoot: temporary, manifest, python: path.join(basePythonDir, 'python.exe'), fetchImpl, runImpl, backend: 'rocm' });
   assert.equal((await runtime.state()).installed, false);
   await assert.rejects(runtime.ensureReady(), /not installed/);
 
@@ -111,7 +111,7 @@ test('requirements changes in a new build install only the new dependencies, not
     if (url.includes('codeload.github.com')) return new Response(Buffer.from('PK fake zip bytes'), { status: 200, headers: { 'content-length': '17' } });
     return new Response('not found', { status: 404 });
   };
-  const runtime = createEngineRuntime({ dataRoot: temporary, manifest, python: path.join(basePythonDir, 'python.exe'), requirementsPath, fetchImpl, runImpl });
+  const runtime = createEngineRuntime({ dataRoot: temporary, manifest, python: path.join(basePythonDir, 'python.exe'), requirementsPath, fetchImpl, runImpl, backend: 'rocm' });
   await runtime.install();
   assert.equal(requirementInstalls, 1);
   assert.equal((await runtime.state()).installed, true);
@@ -156,9 +156,61 @@ test('engine archive falls back to the Python downloader when Node fetch fails',
     throw new Error(`Unexpected command: ${args.join(' ')}`);
   };
   const fetchImpl = async () => { throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'UND_ERR_CONNECT_TIMEOUT' } }); };
-  const runtime = createEngineRuntime({ dataRoot: temporary, manifest, python: path.join(basePythonDir, 'python.exe'), fetchImpl, runImpl });
+  const runtime = createEngineRuntime({ dataRoot: temporary, manifest, python: path.join(basePythonDir, 'python.exe'), fetchImpl, runImpl, backend: 'rocm' });
   const installed = await runtime.install();
   assert.equal(pythonFallbackUsed, true);
   assert.equal(installed.installed, true);
   assert.equal(installed.verified, true);
+});
+
+test('NVIDIA CUDA backend profile is auto-detected and installs cu128 wheels', async (t) => {
+  const temporary = await mkdtemp(path.join(root, 'diagnostics', 'v4-runtime-cuda-'));
+  t.after(() => rm(temporary, { recursive: true, force: true }));
+  const basePythonDir = path.join(temporary, 'base-python');
+  await mkdir(basePythonDir, { recursive: true });
+  await writeFile(path.join(basePythonDir, 'python.exe'), 'fake-python');
+  const manifest = await loadV4Manifest();
+  const calls = [];
+  const stages = [];
+  const runImpl = async (command, args) => {
+    calls.push(args);
+    if (args[0] === '-m' && args[1] === 'pip' && args[2] === '--version') return { code: 0, stdout: 'pip 25.0', stderr: '' };
+    if (args[0] === '-m' && args[1] === 'pip' && args[2] === 'install') return { code: 0, stdout: 'installed', stderr: '' };
+    if (args[0] === '-m' && args[1] === 'zipfile') {
+      const extractDir = args[args.length - 1];
+      const inner = path.join(extractDir, 'ComfyUI-0.48.2');
+      await mkdir(inner, { recursive: true });
+      await writeFile(path.join(inner, 'main.py'), '# fake engine\n');
+      await writeFile(path.join(inner, 'comfyui_version.py'), '__version__ = "0.48.2"\n');
+      return { code: 0, stdout: '', stderr: '' };
+    }
+    if (args[0] === '-c') return { code: 0, stdout: '2.9.1+cu128 True NVIDIA GeForce RTX 4080', stderr: '' };
+    throw new Error(`Unexpected command: ${args.join(' ')}`);
+  };
+  const fetchImpl = async (url) => {
+    if (url.includes('get-pip.py')) return new Response(Buffer.from('# get pip'), { status: 200, headers: { 'content-length': '8' } });
+    if (url.includes('codeload.github.com')) return new Response(Buffer.from('PK fake zip bytes'), { status: 200, headers: { 'content-length': '17' } });
+    return new Response('not found', { status: 404 });
+  };
+  const runtime = createEngineRuntime({
+    dataRoot: temporary, manifest, python: path.join(basePythonDir, 'python.exe'), fetchImpl, runImpl,
+    detectBackend: () => ({ backend: 'cuda', gpuName: 'NVIDIA GeForce RTX 4080', source: 'test-detect' }),
+  });
+  const before = await runtime.state();
+  assert.equal(before.backend, 'cuda');
+  assert.equal(before.runtimeId, 'cuda-windows-cu128-py312');
+  assert.match(before.label, /CUDA 12\.8/);
+  assert.match(before.envDir.replace(/\\/g, '/'), /v4\/engine\/cuda-cu128$/);
+  assert.equal(before.gpuDetected.source, 'test-detect');
+  const installed = await runtime.install({ onProgress: (event) => stages.push(event.stage) });
+  assert.equal(installed.installed, true);
+  assert.equal(installed.verified, true);
+  assert.ok(stages.includes('torch'), 'CUDA wheel install reports the torch stage');
+  const wheelCall = calls.find((args) => args.includes('install') && args.some((arg) => arg.includes('pytorch.org')));
+  assert.ok(wheelCall, 'CUDA profile installs PyTorch CUDA wheels');
+  assert.ok(wheelCall.some((arg) => arg.includes('torch-2.9.1%2Bcu128-cp312-cp312-win_amd64.whl')));
+  assert.ok(wheelCall.some((arg) => arg.includes('torchvision-0.24.1%2Bcu128')));
+  assert.equal(wheelCall.some((arg) => arg.includes('radeon.com')), false);
+  const envPython = path.join(temporary, 'v4', 'engine', 'cuda-cu128', 'python.exe');
+  assert.equal(await readFile(envPython, 'utf8'), 'fake-python');
 });

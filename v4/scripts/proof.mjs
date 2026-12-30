@@ -136,10 +136,10 @@ try {
   const seed = Number(option('seed', '42'));
 
   try {
-    log(`manifest target: ${manifest.runtime.gpu} · Python ${manifest.runtime.python} · ROCm ${manifest.runtime.id}`);
+    log(`manifest runtimes: ${Object.keys(manifest.runtimes || { rocm: manifest.runtime }).join(', ')} · Python ${manifest.runtime.python} · engine ${manifest.runtime.engine.version}`);
     let runtimeState = await runtime.state();
     if (!runtimeState.installed || installRuntime) {
-      log('Installing ROCm 7.2.1 PyTorch + pinned engine (several GB, one time)…');
+      log('Installing PyTorch for the detected GPU (AMD ROCm or NVIDIA CUDA) + pinned engine (several GB, one time)…');
       let lastStage = '';
       runtimeState = await runtime.install({
         force: forceRuntime,
@@ -151,10 +151,10 @@ try {
         },
       });
     }
-    if (!runtimeState.installed) throw new Error('The ROCm engine runtime is not installed. Re-run with --install-runtime.');
+    if (!runtimeState.installed) throw new Error('The v4 engine runtime is not installed. Re-run with --install-runtime.');
     if (!runtimeState.verified) {
       log(`Runtime verification failed: ${runtimeState.verification?.error || 'unknown error'}`);
-      throw new Error('ROCm PyTorch could not use the GPU. Check the AMD driver (26.2.2+) and the RX 9070 XT installation.');
+      throw new Error(`PyTorch could not use the GPU (${runtimeState.label || runtimeState.backend || 'GPU'}). Check ${runtimeState.driver || 'the GPU driver'} and the ${runtimeState.gpu || 'GPU'} installation.`);
     }
     log(`Runtime OK: ${runtimeState.verification?.output || 'verified'}`);
 

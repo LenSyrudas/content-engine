@@ -68,7 +68,8 @@ test('v4-only server mode (packaged app) serves health + v4 routes without legac
 
   const state = await (await fetch(`${base}/api/v4/state`)).json();
   assert.equal(state.models.length, 5);
-  assert.match(state.runtime.runtimeId, /rocm|test/);
+  assert.match(state.runtime.runtimeId, /^(rocm|cuda)-/);
+  assert.ok(['rocm', 'cuda'].includes(state.runtime.backend));
   assert.equal(state.engine.running, false);
   assert.equal(typeof state.engine.lowVram, 'boolean');
 

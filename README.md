@@ -6,22 +6,23 @@ You write a brief; Content Engine plans the shots, renders keyframes and LTX-2.5
 audio, composes an original ACE-Step score, synthesizes Kokoro narration, mixes to EBU R128 loudness,
 and exports a web MP4, a ProRes 422 HQ master, captions and a SHA-256 delivery manifest.
 
-> Status: **v4.0.0-alpha.17** (prerelease). Phases 1–2 (film pipeline) and the packaged desktop app
+> Status: **v4.0.0-alpha.18** (prerelease). Phases 1–2 (film pipeline) and the packaged desktop app
 > are verified on an AMD RX 9070 XT (ROCm 7.2.1, Windows 11); alpha.15 added the official LTX-2.5 DFR
 > high-quality pipeline (optional 48 fps temporal upscale) and resumable long-form rendering;
 > alpha.16 adds the **offline kit** (all models + runtime wheelhouse + engine source in one portable
 > folder for PCs without internet); alpha.17 fixes the deterministic story planner so every shot is a
-> distinct, progressive step in the scene. Desktop smoke tests also pass on the build machine. The
-> previous stable v3.9.13 release remains on GitHub Releases.
+> distinct, progressive step in the scene; alpha.18 adds **NVIDIA CUDA 12.8** support alongside AMD
+> ROCm (auto-detected; pick the backend per PC and per offline kit). Desktop smoke tests also pass on
+> the build machine. The previous stable v3.9.13 release remains on GitHub Releases.
 
 ## Download & run (packaged app)
 
 Prebuilt Windows artifacts are attached to the latest v4 prerelease on
 [GitHub Releases](https://github.com/LenSyrudas/content-engine/releases):
 
-- **`ContentEngine-4.0.0-alpha.17.exe`** — portable app. Double-click; no install step.
-- **`ContentEngine-Setup-4.0.0-alpha.17.exe`** — NSIS installer (Start Menu / Desktop shortcut).
-- `SHA256SUMS-v4.0.0-alpha.17.txt` — checksums for both artifacts.
+- **`ContentEngine-4.0.0-alpha.18.exe`** — portable app. Double-click; no install step.
+- **`ContentEngine-Setup-4.0.0-alpha.18.exe`** — NSIS installer (Start Menu / Desktop shortcut).
+- `SHA256SUMS-v4.0.0-alpha.18.txt` — checksums for both artifacts.
 
 The app is unsigned (`Unknown Publisher` warning → More info → Run anyway). Both packages bundle
 the UI, the v4 local API, the hidden engine launcher and the bundled Python 3.12 base runtime
@@ -77,14 +78,20 @@ rather than dropped.
 On the machine that already has the models/runtime installed (extract the source zip to get the script):
 
 ```powershell
-node v4\scripts\export-offline.mjs --out "E:\ContentEngineOffline" --packs all --exe "C:\path\to\ContentEngine-4.0.0-alpha.17.exe"
+node v4\scripts\export-offline.mjs --out "E:\ContentEngineOffline" --packs all --exe "C:\path\to\ContentEngine-4.0.0-alpha.18.exe"
 ```
 
 This produces one ready-to-copy folder (~66 GB, needs `E:` free space) containing:
 - the portable exe + `bundle.json` + `README-OFFLINE.txt`
 - `models\` — all selected packs (~61 GB; `--packs` accepts `all` or a comma list, `--skip-wheels --skip-engine` makes a models-only kit)
-- `wheels\` — ROCm 7.2.1 wheels + a complete pip wheelhouse for `v4/engine/requirements.txt` + `get-pip.py`
+- `wheels\` — PyTorch wheels + a complete pip wheelhouse for `v4/engine/requirements.txt` + `get-pip.py`
 - `comfyui-0.48.2.zip`
+
+The runtime wheelhouse is **per GPU backend**: `--backend auto` (default) matches the PC running the
+export; use `--backend cuda` to build a kit for an NVIDIA target PC (the export can still run on an
+AMD PC — `pip download` does not need the target GPU) or `--backend rocm` for AMD. Model files are
+shared between backends; if the target PC is the other vendor than the kit, model installation still
+works from the bundle and only the runtime needs a matching wheelhouse (the app warns on mismatch).
 
 On the target PC (allow ~150 GB free: copied models + runtime env + projects):
 1. Copy the whole folder (USB / external SSD) and run the exe inside it. The app auto-detects
@@ -109,9 +116,15 @@ An NVIDIA/CUDA runtime is not shipped yet.
 
 ## Requirements
 
-- Windows 11 x64
+- Windows 11 x64, 64 GB system RAM recommended, ~140 GB free disk for runtime + all packs
 - **AMD Radeon RX 9070 XT 16 GB** (gfx1201, RDNA4) — primary verified target, AMD driver 26.2.2+
-  (tested on 26.12.1); 64 GB system RAM recommended; ~140 GB free disk for runtime + all packs
+  (tested on 26.12.1) → runtime profile `rocm-windows-7.2.1-py312` (ROCm 7.2.1 PyTorch 2.9.1)
+- **NVIDIA GeForce RTX 20/30/40/50 series** (CUDA 12.8) → runtime profile `cuda-windows-cu128-py312`
+  (PyTorch 2.9.1+cu128, torchvision 0.24.1+cu128, torchaudio 2.9.1+cu128 from download.pytorch.org);
+  needs an NVIDIA display driver with CUDA 12.8 support (570+ recommended). Auto-detected via
+  `nvidia-smi` / Windows video controllers; override with `CONTENT_ENGINE_GPU_BACKEND=cuda|rocm`.
+  The engine UI, models, film pipeline, long-form/resume, DFR quality modes and offline kit are
+  identical on both backends.
 - Data folder must be space-free: defaults to `%LOCALAPPDATA%\ContentEngineV4` (override with
   `CONTENT_ENGINE_V4_DATA_DIR`). ROCm's `offload-arch.exe` fails on paths containing spaces.
 
@@ -143,7 +156,7 @@ Electron / React UI (src/: Films + Models pages)
         │ same-origin /api/v4/*
 Node API server (server/index.mjs → v4/server/*)
   ├── model store      manifest, resumable downloads (Node fetch + Python urllib fallback), SHA-256, licence gate
-  ├── engine runtime   isolated Python 3.12 copy, ROCm 7.2.1 wheels, pinned requirements (hash-tracked), ComfyUI 0.48.2
+  ├── engine runtime   isolated Python 3.12 copy, auto-detected AMD ROCm 7.2.1 or NVIDIA CUDA 12.8 PyTorch wheels, pinned requirements (hash-tracked), ComfyUI 0.48.2
   ├── engine supervisor hidden ComfyUI on ephemeral loopback port, app-owned model paths, native API workflows
   └── film pipeline    story planner → Z-Image keyframes → LTX-2.5 T2V/I2V/FLF2V → ACE-Step score →
                        Kokoro narration → FFmpeg mix/assembly → H.264 + ProRes delivery
@@ -160,7 +173,7 @@ Node API server (server/index.mjs → v4/server/*)
 ## Development & tests
 
 ```powershell
-npm run test:v4        # 53 v4 tests: model store, runtime installer, supervisor, workflows (incl. DFR),
+npm run test:v4        # 55 v4 tests: model store, runtime installer, supervisor, workflows (incl. DFR),
                        # scene/DFR/resume, story/project, narration protocol, real-FFmpeg audio/assembly,
                        # runFilm + resume, v4-only server bootstrap, API routes
 npm run test:node      # legacy v3 integration suites + v4 tests
@@ -172,8 +185,8 @@ npm run desktop:dist   # portable .exe + NSIS setup in release\ (add CONTENT_ENG
 Packaged smoke test against the built artifacts:
 
 ```powershell
-node tests\desktop_smoke.mjs "release\ContentEngine-4.0.0-alpha.17.exe"
-node tests\desktop_smoke.mjs "release\build-4.0.0-alpha.17-<pid>\win-unpacked\Content Engine.exe"
+node tests\desktop_smoke.mjs "release\ContentEngine-4.0.0-alpha.18.exe"
+node tests\desktop_smoke.mjs "release\build-4.0.0-alpha.18-<pid>\win-unpacked\Content Engine.exe"
 ```
 
 Packaging notes: `electron-builder` bundles `dist/`, `server/index.mjs`, `v4/server`, v4 workflows

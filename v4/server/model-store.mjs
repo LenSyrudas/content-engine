@@ -19,6 +19,18 @@ export async function loadV4Manifest(manifestPath = DEFAULT_MANIFEST_PATH) {
 export function validateV4Manifest(manifest) {
   if (!manifest || typeof manifest !== 'object' || manifest.schema !== 1) throw new Error('Unsupported v4 models manifest schema.');
   if (!manifest.runtime || !manifest.packs || typeof manifest.packs !== 'object') throw new Error('v4 models manifest is missing runtime or packs.');
+  const runtimes = manifest.runtimes ? Object.entries(manifest.runtimes) : [['rocm', manifest.runtime]];
+  for (const [backend, runtime] of runtimes) {
+    if (!runtime || typeof runtime !== 'object') throw new Error(`Invalid runtime profile ${backend}.`);
+    for (const key of ['id', 'envDir', 'gpu', 'driver', 'verificationCommand']) {
+      if (!runtime[key] || (Array.isArray(runtime[key]) && runtime[key].length === 0)) throw new Error(`Runtime profile ${backend} is missing ${key}.`);
+    }
+    if (!Array.isArray(runtime.wheels) || runtime.wheels.length === 0) throw new Error(`Runtime profile ${backend} has no wheels.`);
+    for (const wheel of runtime.wheels) {
+      if (!wheel || typeof wheel.url !== 'string' || !/^https:\/\//.test(wheel.url)) throw new Error(`Runtime profile ${backend} has an invalid wheel URL.`);
+    }
+    if (!runtime.engine || typeof runtime.engine.version !== 'string' || typeof runtime.engine.url !== 'string') throw new Error(`Runtime profile ${backend} is missing engine info.`);
+  }
   const seen = new Set();
   for (const [id, pack] of Object.entries(manifest.packs)) {
     if (!pack || typeof pack !== 'object') throw new Error(`Invalid pack ${id}.`);

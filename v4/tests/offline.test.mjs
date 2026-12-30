@@ -185,14 +185,20 @@ test('export-offline script builds a models-only bundle that the model store can
   await mkdir(path.join(dataRoot, 'v4', 'models', 'demo'), { recursive: true });
   await writeFile(path.join(dataRoot, 'v4', 'models', 'demo', 'clip.bin'), content);
   const manifest = {
-    schema: 1, runtime: { id: 'test', envDir: 'engine/env', engine: { version: '0.48.2', url: 'https://example.invalid/ComfyUI.zip' }, wheels: [] },
+    schema: 1,
+    runtime: {
+      id: 'test', envDir: 'engine/env', gpu: 'Test GPU', driver: 'Test driver',
+      wheels: [{ name: 'fake', url: 'https://example.invalid/fake-1.0-py3-none-any.whl' }],
+      verificationCommand: ['-c', 'print(1)'],
+      engine: { version: '0.48.2', url: 'https://example.invalid/ComfyUI.zip' },
+    },
     packs: { demo: { label: 'Demo', role: 'test', files: [{ path: 'demo/clip.bin', url: 'https://example.invalid/clip.bin', bytes: content.length, sha256: sha256(content) }] } },
   };
   const manifestPath = path.join(temporary, 'manifest.json');
   await writeFile(manifestPath, JSON.stringify(manifest));
   const exported = spawnSync(process.execPath, [
     path.join(root, 'v4', 'scripts', 'export-offline.mjs'),
-    '--manifest', manifestPath, '--data-dir', dataRoot, '--out', outDir, '--packs', 'demo', '--skip-wheels', '--skip-engine', '--verify',
+    '--manifest', manifestPath, '--data-dir', dataRoot, '--out', outDir, '--packs', 'demo', '--backend', 'rocm', '--skip-wheels', '--skip-engine', '--verify',
   ], { encoding: 'utf8', windowsHide: true });
   assert.equal(exported.status, 0, `${exported.stdout}\n${exported.stderr}`);
   const bundle = JSON.parse(await readFile(path.join(outDir, 'bundle.json'), 'utf8'));
