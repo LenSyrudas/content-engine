@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertCircle, CheckCircle2, Clapperboard, Clock, Download, FileText, Film, Loader2, Mic, Music, Play,
+  AlertCircle, CheckCircle2, Clapperboard, Clock, Download, FileText, Film, Loader2, Mic, Music, PenLine, Play,
   RefreshCw, Trash2, Wand2,
 } from 'lucide-react';
 import { apiJson, deleteJson, postJson } from './api';
@@ -109,6 +109,13 @@ function ProjectDetail({ project, captions, onDelete, onResume, resumeDisabled }
         <p className="muted">{project.status === 'generating' ? 'This film is still rendering in another job.' : 'This project has been planned but not rendered yet.'}</p>
       )}
 
+      {project.screenplay?.scriptText ? (
+        <details className="screenplay-box">
+          <summary><FileText size={15} /> Screenplay ({project.screenplay.scenes?.length || 0} scenes · {project.screenplay.writer?.model || 'local writer'})</summary>
+          <pre>{project.screenplay.scriptText}</pre>
+        </details>
+      ) : null}
+
       <h3 className="section-title"><Clapperboard size={16} /> Shots</h3>
       <div className="shot-list">
         {spec.shots.map((shot, index) => {
@@ -168,7 +175,11 @@ export default function FilmsPage({ state, projects, reloadProjects, refreshStat
   const [filmError, setFilmError] = useState(null);
   const [selectedProjectId, setSelectedProjectId] = useState(null);
   const [captions, setCaptions] = useState(null);
+  const [screenplay, setScreenplay] = useState(null);
+  const [writerStatus, setWriterStatus] = useState(null);
+  const [writerChecking, setWriterChecking] = useState(false);
   const autoSelected = useRef(false);
+  const planKeyAtStart = useRef('');
 
   const packInstalled = (id) => Boolean(state?.models?.find((pack) => pack.id === id)?.installed);
   const runtimeInstalled = Boolean(state?.runtime?.installed);
@@ -192,8 +203,25 @@ export default function FilmsPage({ state, projects, reloadProjects, refreshStat
   };
   const optionsKey = useMemo(() => JSON.stringify([brief, title, aspectRatio, targetSeconds, secondsPerShot, seed, takes, quality, continuity]), [brief, title, aspectRatio, targetSeconds, secondsPerShot, seed, takes, quality, continuity]);
   const planStale = Boolean(plan) && planKey !== optionsKey;
-  const rendering = Boolean(activeJobId);
-  const busy = planning || rendering;
+  const scriptRunning = Boolean(activeJobId) && job?.kind === 'screenplay';
+  const rendering = Boolean(activeJobId) && !scriptRunning;
+  const busy = planning || Boolean(activeJobId);
+
+  const refreshWriterStatus = useCallback(async () => {
+    setWriterChecking(true);
+    try {
+      const { writer } = await apiJson('/api/v4/writer/status');
+      setWriterStatus(writer);
+    } catch (error) {
+      setWriterStatus({ available: false, reason: error.message });
+    } finally {
+      setWriterChecking(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    refreshWriterStatus();
+  }, [refreshWriterStatus]);
 
   useEffect(() => {
     if (autoSelected.current || selectedProjectId) return;
@@ -215,13 +243,17 @@ export default function FilmsPage({ state, projects, reloadProjects, refreshStat
         if (next.status !== 'working') {
           setActiveJobId(null);
           if (next.status === 'done') {
-            if (next.result?.id) {
+            if (next.kind === 'screenplay') {
+              setScreenplay(next.result.screenplay);
+              setPlan(next.result.spec);
+              setPlanKey(planKeyAtStart.current);
+            } else if (next.result?.id) {
               await reloadProjects();
               setSelectedProjectId(next.result.id);
             }
             refreshState();
           } else {
-            setFilmError(next.error || 'Film rendering failed.');
+            setFilmError(next.error || (next.kind === 'screenplay' ? 'Script writing failed.' : 'Film rendering failed.'));
             refreshState();
           }
         }
@@ -257,10 +289,30 @@ export default function FilmsPage({ state, projects, reloadProjects, refreshStat
     setPlanning(true);
     try {
       const { spec } = await postJson('/api/v4/story/plan', formBody);
+      setScreenplay(null);
       setPlan(spec);
       setPlanKey(optionsKey);
     } catch (error) {
       setPlanError(error.message);
+    } finally {
+      setPlanning(false);
+    }
+  }
+
+  async function handleWriteScript() {
+    if (busy || !brief.trim()) return;
+    setFilmError(null);
+    setPlanError(null);
+    setPlanning(true);
+    try {
+      const { job: created } = await postJson('/api/v4/screenplay', { ...formBody, critiqueRounds: 1 });
+      setJob(created);
+      setJobStartedAt(Date.now());
+      setNow(Date.now());
+      planKeyAtStart.current = optionsKey;
+      setActiveJobId(created.id);
+    } catch (error) {
+      setFilmError(error.message);
     } finally {
       setPlanning(false);
     }
@@ -276,6 +328,7 @@ export default function FilmsPage({ state, projects, reloadProjects, refreshStat
       try {
         const planned = await postJson('/api/v4/story/plan', formBody);
         spec = planned.spec;
+        setScreenplay(null);
         setPlan(spec);
         setPlanKey(optionsKey);
       } catch (error) {
@@ -292,6 +345,7 @@ export default function FilmsPage({ state, projects, reloadProjects, refreshStat
     try {
       const { job: created } = await postJson('/api/v4/film', {
         spec,
+        ...(screenplay && !planStale ? { screenplay } : {}),
         options: { loudness, music: musicEnabled && musicAvailable, narration: narrationEnabled && narrationAvailable },
       });
       setJob(created);
@@ -436,15 +490,69 @@ export default function FilmsPage({ state, projects, reloadProjects, refreshStat
                 <span key={id} className={`chip ${packInstalled(id) ? 'ok' : 'missing'}`}>{packInstalled(id) ? <CheckCircle2 size={12} /> : <AlertCircle size={12} />} {label}</span>
               ))}
             </div>
+            <div className={`writer-status ${writerStatus?.available ? 'ok' : 'missing'}`}>
+              <PenLine size={14} />
+              <span>
+                {writerStatus === null ? 'Checking for a local writer model…'
+                  : writerStatus.available ? `Local writer ready: ${writerStatus.model} (${writerStatus.provider}) — writes a full screenplay on its own.`
+                    : 'No local writer model found — start Ollama (127.0.0.1:11434) or LM Studio / llama-server (127.0.0.1:1234/v1), or use Plan shots.'}
+              </span>
+              <button className="ghost small" onClick={refreshWriterStatus} disabled={writerChecking || busy}>{writerChecking ? 'Checking…' : 'Check again'}</button>
+            </div>
             {planError ? <div className="banner error"><AlertCircle size={16} /><span>{planError}</span></div> : null}
             {filmError ? <div className="banner error"><AlertCircle size={16} /><span>{filmError}</span></div> : null}
             <div className="builder-actions">
-              <button className="secondary" onClick={handlePlan} disabled={busy || !brief.trim()}><Wand2 size={15} /> {planning ? 'Planning…' : 'Plan shots'}</button>
+              <button className="secondary" onClick={handlePlan} disabled={busy || !brief.trim()}><Wand2 size={15} /> {planning && !scriptRunning ? 'Planning…' : 'Plan shots'}</button>
+              <button
+                className="secondary" onClick={handleWriteScript}
+                disabled={busy || !brief.trim() || !writerStatus?.available || !canRender}
+                title={writerStatus?.available ? `Write a screenplay and shot plan with ${writerStatus.model}` : writerStatus?.reason || 'No local writer model detected'}
+              >
+                {scriptRunning ? <><Loader2 size={15} className="spin" /> Writing script…</> : <><PenLine size={15} /> Write script</>}
+              </button>
               <button className="primary" onClick={handleRender} disabled={busy || !canRender || !brief.trim()}>
                 {rendering ? <><Loader2 size={16} className="spin" /> Rendering…</> : <><Play size={16} /> Render film</>}
               </button>
             </div>
           </div>
+
+          {screenplay ? (
+            <div className="card screenplay-card">
+              <div className="plan-head">
+                <h2><FileText size={18} /> Screenplay</h2>
+                <span className="tag">{screenplay.scenes.length} scenes · {screenplay.durationSeconds} s</span>
+                {screenplay.writer?.model ? <span className="tag">writer: {screenplay.writer.model}</span> : null}
+              </div>
+              <p className="screenplay-logline">{screenplay.logline}</p>
+              <p className="shot-meta">
+                {screenplay.genre}{screenplay.theme ? ` · ${screenplay.theme}` : ''} · Cast: {screenplay.characters.map((character) => character.name).join(', ')}
+                {screenplay.revisions?.length ? ` · ${screenplay.revisions.length} critic rewrite${screenplay.revisions.length > 1 ? 's' : ''}` : ''}
+                {screenplay.fixReport?.fixed?.length ? ` · ${screenplay.fixReport.fixed.length} continuity fix${screenplay.fixReport.fixed.length > 1 ? 'es' : ''}` : ''}
+              </p>
+              <details className="screenplay-box">
+                <summary><FileText size={15} /> Full screenplay</summary>
+                <pre>{screenplay.scriptText}</pre>
+              </details>
+              <ol className="plan-list">
+                {screenplay.scenes.map((scene) => (
+                  <li key={scene.id} className="plan-shot">
+                    <div className="plan-shot-head">
+                      <span className="shot-number">{String(scene.number).padStart(2, '0')}</span>
+                      <span className="tag mode">{scene.intExt}. {scene.location} · {scene.timeOfDay}</span>
+                      <span className="tag">{scene.durationSeconds} s</span>
+                      {scene.score !== null && scene.score !== undefined ? <span className="tag">critic {scene.score}/10</span> : null}
+                      {scene.rewriteCount ? <span className="tag">rewritten ×{scene.rewriteCount}</span> : null}
+                    </div>
+                    <p className="shot-prompt">{scene.action}</p>
+                    {scene.dialogue.length ? (
+                      <p className="shot-dialogue"><Mic size={13} /> {scene.dialogue.map((line) => `${line.speaker ? `${line.speaker}: ` : ''}${line.line}`).join(' / ')}</p>
+                    ) : null}
+                    <p className="shot-meta">Camera: {scene.camera} · Sound: {scene.sound.ambience}; {scene.sound.sfx}; {scene.sound.music}</p>
+                  </li>
+                ))}
+              </ol>
+            </div>
+          ) : null}
 
           {plan ? (
             <div className="card plan-card">
@@ -477,19 +585,24 @@ export default function FilmsPage({ state, projects, reloadProjects, refreshStat
         </section>
 
         <section className="film-library">
-          {rendering ? (
+          {activeJobId ? (
             <div className="card render-card">
               <div className="render-head">
-                <h2><Loader2 size={18} className="spin" /> Rendering film</h2>
-                <span className="mono"><Clock size={14} /> {formatClock(elapsed)} · {progress}%</span>
+                <h2>{scriptRunning ? <PenLine size={18} /> : <Loader2 size={18} className="spin" />} {scriptRunning ? 'Writing screenplay' : 'Rendering film'}</h2>
+                <span className="mono"><Clock size={14} /> {formatClock(elapsed)} · {scriptRunning ? Math.round(job?.percent || 0) : progress}%</span>
               </div>
-              <div className="progress-track"><div className="progress-fill" style={{ width: `${progress}%` }} /></div>
+              <div className="progress-track"><div className="progress-fill" style={{ width: `${scriptRunning ? Math.round(job?.percent || 0) : progress}%` }} /></div>
               <p className="job-stage">
                 {STAGE_LABELS[job?.stage] || job?.stage || 'Starting'}
-                {job?.shotIndex !== undefined && plan?.shots?.length ? ` · shot ${Number(job.shotIndex) + 1} of ${plan.shots.length}` : ''}
+                {scriptRunning && job?.sceneIndex !== undefined && job?.sceneTotal ? ` · scene ${Number(job.sceneIndex) + 1} of ${job.sceneTotal}` : ''}
+                {!scriptRunning && job?.shotIndex !== undefined && plan?.shots?.length ? ` · shot ${Number(job.shotIndex) + 1} of ${plan.shots.length}` : ''}
               </p>
               {job?.message ? <p className="job-message">{job.message}</p> : null}
-              <p className="muted">Shots render sequentially on the GPU. You can switch to Models while this runs; keep the app open. A 20 s film takes roughly 30+ minutes on an RX 9070 XT.</p>
+              <p className="muted">
+                {scriptRunning
+                  ? 'The local writer is outlining the story, designing the cast and world, writing each scene, then critiquing and continuity-checking the script before producing the shot plan.'
+                  : 'Shots render sequentially on the GPU. You can switch to Models while this runs; keep the app open. A 20 s film takes roughly 30+ minutes on an RX 9070 XT.'}
+              </p>
             </div>
           ) : null}
 

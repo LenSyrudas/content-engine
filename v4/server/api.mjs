@@ -7,6 +7,7 @@ import { runFilm } from './film.mjs';
 import { createProjectStore } from './project.mjs';
 import { createPythonDownloader } from './python-download.mjs';
 import { runKeyframeToShot, runSequence } from './scene.mjs';
+import { createWriterService } from './screenplay.mjs';
 import { planFilm } from './story.mjs';
 import { renderLtx25T2v, renderZImageTurbo } from './workflows.mjs';
 
@@ -28,6 +29,7 @@ export async function registerV4Routes(app, options) {
   const supervisor = options.supervisor || createEngineSupervisor({ dataRoot, runtime });
   const projects = options.projectStore || createProjectStore({ dataRoot });
   const runFilmImpl = options.runFilm || runFilm;
+  const writer = options.writer || createWriterService();
   const planOptions = (body = {}) => ({
     brief: String(body.brief || ''), title: body.title, style: body.style, aspectRatio: body.aspectRatio,
     targetSeconds: body.targetSeconds, secondsPerShot: body.secondsPerShot, seed: body.seed, takes: body.takes,
@@ -295,6 +297,46 @@ export async function registerV4Routes(app, options) {
     }
   });
 
+  // Local writer status: detects Ollama / LM Studio / llama-server on loopback only.
+  app.get('/api/v4/writer/status', async (_req, res) => {
+    try { res.json({ writer: await writer.status() }); }
+    catch (error) { res.status(500).json({ error: error.message }); }
+  });
+
+  // Multi-agent local script writer: brief → screenplay (beats, cast, world, scenes, critic rewrites,
+  // continuity fixes) → validated FilmSpec ready for render.
+  app.post('/api/v4/screenplay', async (req, res) => {
+    try {
+      const body = req.body || {};
+      const brief = String(body.brief || '').trim();
+      if (!brief) return res.status(400).json({ error: 'A story brief is required to write a screenplay.' });
+      const status = await writer.status();
+      if (!status?.available) return res.status(400).json({ error: status?.reason || 'No local writer model is available.' });
+      const params = {
+        brief, title: body.title, style: body.style, genre: body.genre,
+        targetSeconds: Number(body.targetSeconds || 20), secondsPerShot: Number(body.secondsPerShot || 5),
+        shotCount: body.shotCount === undefined || body.shotCount === null || body.shotCount === '' ? null : Number(body.shotCount),
+        aspectRatio: body.aspectRatio, continuity: body.continuity, quality: body.quality,
+        takes: body.takes === undefined ? 1 : Number(body.takes), seed: body.seed === undefined ? 42 : Number(body.seed),
+        characters: body.characters, locations: body.locations,
+        critiqueRounds: body.critiqueRounds === undefined ? 1 : Number(body.critiqueRounds),
+      };
+      const job = startJob('screenplay', 'Write screenplay (local writer agents)', async () => writer.generate({
+        ...params,
+        onStage: (event) => {
+          job.stage = event.stage || job.stage;
+          job.percent = Math.max(0, Math.min(100, Math.round(event.percent ?? job.percent ?? 0)));
+          job.message = event.message || '';
+          if (event.sceneIndex !== undefined) job.sceneIndex = event.sceneIndex;
+          if (event.sceneTotal !== undefined) job.sceneTotal = event.sceneTotal;
+        },
+      }));
+      res.status(202).json({ job: publicJob(job) });
+    } catch (error) {
+      res.status(400).json({ error: error.message });
+    }
+  });
+
   // Story planner: brief → validated FilmSpec (deterministic local planner; LLM hook optional).
   app.post('/api/v4/story/plan', async (req, res) => {
     try {
@@ -371,10 +413,18 @@ export async function registerV4Routes(app, options) {
       if (!body.projectId && !body.spec && !String(body.brief || '').trim()) return res.status(400).json({ error: 'Provide a brief, a spec, or an existing projectId.' });
       if (body.projectId) await projects.getProject(String(body.projectId));
       if (!(await store.packInstalled('ltx-2.5'))) return res.status(400).json({ error: 'Install the ltx-2.5 model pack first.' });
-      const spec = body.spec || (body.projectId ? null : await planFilm(planOptions(body)));
+      let spec = body.spec || (body.projectId ? null : await planFilm(planOptions(body)));
+      let projectId = body.projectId ? String(body.projectId) : null;
+      if (!projectId && spec && body.screenplay && body.screenplay.schema === 'content-engine/v4-screenplay') {
+        // Keep the generated screenplay with the project that renders it.
+        const created = await projects.createProject(spec, { id: body.id || null });
+        await projects.saveProject(created.id, { ...created, screenplay: body.screenplay });
+        projectId = created.id;
+        spec = null;
+      }
       const job = startJob('film', body.resume ? 'Resume film render' : 'Generate film (shots → score → narration → mix → delivery)', async () => runFilmImpl({
         supervisor, store, dataRoot, projectStore: projects,
-        projectId: body.projectId ? String(body.projectId) : null, spec, options: body.options || {},
+        projectId, spec, options: body.options || {},
         resume: Boolean(body.resume),
         lastFrameExtractor: options.lastFrameExtractor, synthesizeNarrationImpl: options.synthesizeNarrationImpl,
         onStage: (event) => { job.stage = event.stage; job.message = event.message || ''; job.percent = event.percent ?? job.percent; if (event.shotIndex !== undefined) job.shotIndex = event.shotIndex; },

@@ -8,24 +8,25 @@ and exports a web MP4, a ProRes 422 HQ master, captions and a SHA-256 delivery m
 
 **Whitepaper:** [docs/WHITEPAPER.md](docs/WHITEPAPER.md) · [PDF](docs/Content-Engine-v4-Whitepaper.pdf) — the architecture, model choices, pipeline, verification record and honest limitations.
 
-> Status: **v4.0.0-alpha.19** (prerelease). Phases 1–2 (film pipeline) and the packaged desktop app
+> Status: **v4.0.0-alpha.20** (prerelease). Phases 1–2 (film pipeline) and the packaged desktop app
 > are verified on an AMD RX 9070 XT (ROCm 7.2.1, Windows 11); alpha.15 added the official LTX-2.5 DFR
 > high-quality pipeline (optional 48 fps temporal upscale) and resumable long-form rendering;
 > alpha.16 adds the **offline kit** (all models + runtime wheelhouse + engine source in one portable
 > folder for PCs without internet); alpha.17 fixes the deterministic story planner so every shot is a
 > distinct, progressive step in the scene; alpha.18 adds **NVIDIA CUDA 12.8** support alongside AMD
-> ROCm in the same single app (auto-detected at startup), and alpha.19 makes one offline kit carry
-> wheelhouses for both GPU vendors. Desktop smoke tests also pass on the build machine. The previous
-> stable v3.9.13 release remains on GitHub Releases.
+> ROCm in the same single app (auto-detected at startup); alpha.19 makes one offline kit carry
+> wheelhouses for both GPU vendors; alpha.20 embeds a **multi-agent local script writer** (below).
+> Desktop smoke tests also pass on the build machine. The previous stable v3.9.13 release remains on
+> GitHub Releases.
 
 ## Download & run (packaged app)
 
 Prebuilt Windows artifacts are attached to the latest v4 prerelease on
 [GitHub Releases](https://github.com/LenSyrudas/content-engine/releases):
 
-- **`ContentEngine-4.0.0-alpha.19.exe`** — portable app. Double-click; no install step.
-- **`ContentEngine-Setup-4.0.0-alpha.19.exe`** — NSIS installer (Start Menu / Desktop shortcut).
-- `SHA256SUMS-v4.0.0-alpha.19.txt` — checksums for both artifacts.
+- **`ContentEngine-4.0.0-alpha.20.exe`** — portable app. Double-click; no install step.
+- **`ContentEngine-Setup-4.0.0-alpha.20.exe`** — NSIS installer (Start Menu / Desktop shortcut).
+- `SHA256SUMS-v4.0.0-alpha.20.txt` — checksums for both artifacts.
 
 The app is unsigned (`Unknown Publisher` warning → More info → Run anyway). Both packages bundle
 the UI, the v4 local API, the hidden engine launcher and the bundled Python 3.12 base runtime
@@ -49,6 +50,33 @@ the UI, the v4 local API, the hidden engine launcher and the bundled Python 3.12
 Then open **Films**, write a brief, **Plan shots**, review the shot list and **Render film**. A 20 s
 four-shot film takes roughly 30–35 minutes on an RX 9070 XT in Standard quality (about 8 min per 5 s
 1280×704 shot).
+
+### Local script writer — a proper screenplay, written on your machine
+
+If a local LLM server is running, Films shows **Local writer ready** and a **Write script** button.
+The multi-agent pipeline in `v4/server/screenplay.mjs` was adapted from the NovelAgents architecture:
+it breaks the story, designs the cast, builds the world/locations, outlines scenes, writes each
+scene as a shootable beat (action, dialogue, camera, ambience/SFX/music, keyframe prompt), sends every
+scene through a script critic that rewrites weak scenes, checks and fixes continuity, then formats
+the screenplay and converts it into a validated FilmSpec (one scene = one shot). The result appears
+as a readable screenplay with per-scene critic scores, and **Render film** saves it with the project.
+The writer handles up to 24 scenes per run (e.g. 120 s at 5 s per shot); for longer films render in
+parts or use **Plan shots** (up to 60 shots).
+
+- **Writer servers detected automatically (loopback only):** Ollama `127.0.0.1:11434`, LM Studio
+  `127.0.0.1:1234/v1`, or llama-server `127.0.0.1:8080/v1`; or set `CONTENT_ENGINE_WRITER_BASE_URL`
+  (and optionally `CONTENT_ENGINE_WRITER_MODEL` / `CONTENT_ENGINE_WRITER_API_KEY`).
+- **Local-only by construction:** every writer URL must resolve to `localhost` / `127.0.0.1` / `::1`
+  — non-loopback URLs are refused before any request is sent. Nothing leaves your PC.
+- **No writer model is bundled:** the Ollama/LM Studio server and model (for example `qwen3:8b`) are
+  external prerequisites, just as they are for NovelAgents. Without one, use **Plan shots** (the
+  deterministic planner still works offline).
+- **API:** `GET /api/v4/writer/status`, `POST /api/v4/screenplay` (returns a screenplay + FilmSpec),
+  then `POST /api/v4/film` with `{ spec, screenplay }` to render and keep the script on the project.
+- **Status:** verified live with local Ollama `qwen3:8b` (a 2-scene screenplay with continuity fix)
+  and covered by unit tests against a mock writer and fake local endpoints (including the critic
+  rewrite loop and LM Studio / llama-server adapters). Small local models vary in JSON reliability;
+  prefer an instruct model that follows JSON well, such as `qwen3:8b` or `qwen3:14b`.
 
 ### Story planning — every shot is a different step in the scene
 
@@ -81,7 +109,7 @@ rather than dropped.
 On the machine that already has the models/runtime installed (extract the source zip to get the script):
 
 ```powershell
-node v4\scripts\export-offline.mjs --out "E:\ContentEngineOffline" --packs all --exe "C:\path\to\ContentEngine-4.0.0-alpha.19.exe"
+node v4\scripts\export-offline.mjs --out "E:\ContentEngineOffline" --packs all --exe "C:\path\to\ContentEngine-4.0.0-alpha.20.exe"
 ```
 
 This produces one ready-to-copy folder (~66 GB, needs `E:` free space) containing:
@@ -190,7 +218,7 @@ python scripts\render_whitepaper.py   # regenerate docs\Content-Engine-v4-Whitep
 Packaged smoke test against the built artifacts:
 
 ```powershell
-node tests\desktop_smoke.mjs "release\ContentEngine-4.0.0-alpha.19.exe"
+node tests\desktop_smoke.mjs "release\ContentEngine-4.0.0-alpha.20.exe"
 node tests\desktop_smoke.mjs "release\build-4.0.0-alpha.19-<pid>\win-unpacked\Content Engine.exe"
 ```
 

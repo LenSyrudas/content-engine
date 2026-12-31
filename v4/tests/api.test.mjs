@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import express from 'express';
 import { registerV4Routes } from '../server/api.mjs';
+import { createMockWriterLLM, generateScreenplay } from '../server/screenplay.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -62,7 +63,15 @@ test('v4 API exposes model store, licence/install jobs, runtime install and gene
     const project = projectId ? await projectStore.getProject(projectId) : await projectStore.createProject(spec);
     return { ...project, status: 'done' };
   };
-  await registerV4Routes(app, { dataRoot: temporary, engineRoot: root, python: 'python', manifest: { schema: 1, runtime: { id: 'test' }, packs: {} }, store, runtime, supervisor, lastFrameExtractor, runFilm: fakeRunFilm });
+  let writerAvailable = true;
+  const writerStages = [];
+  const writer = {
+    status: async () => (writerAvailable
+      ? { available: true, provider: 'mock', model: 'mock-writer', baseUrl: 'mock', models: ['mock-writer'] }
+      : { available: false, reason: 'No local writer model found.', checked: ['http://127.0.0.1:11434'] }),
+    generate: async (options) => generateScreenplay({ ...options, llm: createMockWriterLLM(), onStage: (event) => { writerStages.push(event.stage); options.onStage?.(event); } }),
+  };
+  await registerV4Routes(app, { dataRoot: temporary, engineRoot: root, python: 'python', manifest: { schema: 1, runtime: { id: 'test' }, packs: {} }, store, runtime, supervisor, lastFrameExtractor, runFilm: fakeRunFilm, writer });
   const server = await new Promise((resolve) => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
   t.after(() => new Promise((resolve) => server.close(resolve)));
   const base = `http://127.0.0.1:${server.address().port}`;
@@ -147,6 +156,22 @@ test('v4 API exposes model store, licence/install jobs, runtime install and gene
   assert.deepEqual(planned.body.spec.shots.map((shot) => shot.mode), ['i2v', 'continuous', 'i2v']);
   assert.deepEqual([planned.body.spec.shots[0].width, planned.body.spec.shots[0].height], [704, 1280]);
   assert.equal((await postJson('/api/v4/story/plan', { brief: '' })).status, 400);
+
+  const writerStatus = await getJson('/api/v4/writer/status');
+  assert.equal(writerStatus.status, 200);
+  assert.equal(writerStatus.body.writer.available, true);
+  assert.equal(writerStatus.body.writer.model, 'mock-writer');
+  assert.equal((await postJson('/api/v4/screenplay', {})).status, 400);
+  const scriptJob = await postJson('/api/v4/screenplay', { brief: 'A keeper protects his light.', title: 'Lantern API', shotCount: 2, secondsPerShot: 5, critiqueRounds: 0 });
+  assert.equal(scriptJob.status, 202);
+  assert.equal(scriptJob.body.job.kind, 'screenplay');
+  const scriptDone = await waitJob(scriptJob.body.job.id);
+  assert.equal(scriptDone.status, 'done', JSON.stringify(scriptDone));
+  assert.equal(scriptDone.result.screenplay.scenes.length, 2);
+  assert.equal(scriptDone.result.spec.shots.length, 2);
+  assert.equal(scriptDone.result.screenplay.title, 'Lantern API');
+  assert.ok(writerStages.includes('writer:write'));
+
   const dfrPlan = await postJson('/api/v4/story/plan', { brief: 'A keeper opens the door. He steps into the rain.', targetSeconds: 8, secondsPerShot: 4, continuity: 'continuous', quality: 'dfr48' });
   assert.equal(dfrPlan.status, 200);
   assert.equal(dfrPlan.body.spec.fps, 48);
@@ -185,6 +210,17 @@ test('v4 API exposes model store, licence/install jobs, runtime install and gene
   assert.equal(resumedJob.status, 'done');
   assert.equal(filmCalls[2].resume, true);
   assert.equal(filmCalls[2].projectId, projectId);
+  const scriptedFilm = await postJson('/api/v4/film', { spec: scriptDone.result.spec, screenplay: scriptDone.result.screenplay });
+  assert.equal(scriptedFilm.status, 202);
+  const scriptedJob = await waitJob(scriptedFilm.body.job.id);
+  assert.equal(scriptedJob.status, 'done', JSON.stringify(scriptedJob));
+  assert.ok(scriptedJob.result.id.startsWith('lantern-api-'));
+  const savedScripted = (await getJson(`/api/v4/projects/${scriptedJob.result.id}`)).body.project;
+  assert.equal(savedScripted.screenplay.scriptText, scriptDone.result.screenplay.scriptText);
+  assert.equal(filmCalls[3].projectId, scriptedJob.result.id);
+  assert.equal(filmCalls[3].spec, null);
+  writerAvailable = false;
+  assert.equal((await postJson('/api/v4/screenplay', { brief: 'Anything' })).status, 400);
   // Delivery files and shot previews are served from inside the project folder only.
   const deliveryDir = path.join(temporary, 'v4', 'projects', projectId, 'delivery');
   await writeFile(path.join(deliveryDir, 'web.mp4'), 'FAKEVIDEO');

@@ -36,6 +36,9 @@ export const STAGE_LABELS = {
   starting: 'Starting job', shots: 'Rendering shots', 'shot:keyframe': 'Generating keyframes',
   'shot:shot': 'Rendering LTX-2.5 shots', music: 'Composing original score', narration: 'Synthesizing narration',
   assembly: 'Assembling the edit', mix: 'Mixing audio', delivery: 'Encoding web + ProRes masters', done: 'Complete',
+  'writer:plot': 'Breaking the story', 'writer:cast': 'Designing characters', 'writer:world': 'Building the world',
+  'writer:outline': 'Outlining scenes', 'writer:write': 'Writing scenes', 'writer:critic': 'Critiquing and rewriting',
+  'writer:continuity': 'Checking continuity', 'writer:format': 'Formatting screenplay', 'writer:done': 'Screenplay ready',
   python: 'Preparing Python runtime', rocm: 'Installing ROCm PyTorch', torch: 'Installing CUDA PyTorch', requirements: 'Installing Python dependencies',
   engine: 'Preparing the hidden engine', verify: 'Verifying ROCm GPU', downloading: 'Downloading', verifying: 'Verifying files',
 };

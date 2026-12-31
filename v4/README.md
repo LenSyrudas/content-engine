@@ -214,6 +214,37 @@ Project: `a-lighthouse-keeper-opens-the-lantern-b3e3f690` under `%LOCALAPPDATA%\
 - Models UI shows the detected backend (`AMD ROCm 7.2.1` / `NVIDIA CUDA 12.8`), uses `--backend`-specific labels; `STAGE_LABELS` covers CUDA wheel install; proof/film CLI messages are backend-neutral.
 - Tests: `v4/tests/gpu.test.mjs` (env override, nvidia-smi, WMI NVIDIA/AMD, default), a CUDA runtime test (auto-detect cuda profile, cu128 wheels, envDir `cuda-cu128`), and a universal-kit test (both wheelhouses in one bundle, CUDA PC selects `wheels/cuda`, zero network); manifest validation checks runtime profiles. **56 v4 tests pass.** NVIDIA hardware run (install CUDA runtime + render on an RTX GPU) is still to be verified by the user.
 
+## Phase 4.5 status (local script writer — alpha.20)
+
+- **`v4/server/screenplay.mjs`**: a multi-agent screenplay pipeline adapted from NovelAgents:
+  plot architect → character designer → production designer → scene outliner → scene writer →
+  script critic/rewriter (scored, configurable rounds/threshold) → continuity supervisor + fixer →
+  screenplay formatter → validated FilmSpec (one scene = one shot). It returns
+  `content-engine/v4-screenplay` (title, logline, theme, cast, locations, world, scenes with action,
+  dialogue, camera, sound, keyframe prompts, critic scores, revisions, continuity report, scriptText).
+- **Local-only writer adapters**: `detectWriterLLM()` probes explicit `CONTENT_ENGINE_WRITER_BASE_URL`
+  / `NOVEL_LLM_*` first, then Ollama `127.0.0.1:11434`, LM Studio `127.0.0.1:1234/v1`, llama-server
+  `127.0.0.1:8080/v1`. Every URL must be loopback or it is refused before any request. Ollama cloud
+  models (`:cloud` / `remote_host`) and embedding models are filtered out; Ollama calls use
+  `think: false`, `format: json`, `num_ctx: 8192`; truncated JSON is salvaged by closing open strings
+  and brackets. The writer server/model is not bundled (Ollama/LM Studio is an external local
+  prerequisite, as with NovelAgents); the deterministic planner remains the fallback.
+- **API**: `GET /api/v4/writer/status`, `POST /api/v4/screenplay` (async job `kind: 'screenplay'`,
+  stage/percent/scene progress), and `POST /api/v4/film` accepts `{ spec, screenplay }` to store the
+  screenplay on the created project.
+- **UI**: Films page shows writer status with **Check again**; **Write script** streams stage progress
+  and renders the screenplay card (logline, cast, critic scores, rewrite/continuity-fix counts,
+  readable script, scene list). **Render film** sends the screenplay with the spec; project detail
+  has a collapsible full screenplay.
+- **Tests**: `v4/tests/screenplay.test.mjs` (loopback guard, JSON/harmony parsing + truncation salvage,
+  Ollama/LM Studio/llama-server detection with cloud/embedding filtering, full mock-writer pipeline,
+  critic rewrite loop, continuity fix, scene limits, FilmSpec conversion incl. DFR) plus API route
+  coverage in `v4/tests/api.test.mjs`. **63 v4 tests pass.**
+- **Live check:** generated a 2-scene screenplay on the dev machine through local Ollama `qwen3:8b`
+  (plot → cast → world → outline → scenes → continuity found 1 issue and the fixer corrected it →
+  formatted script + 2-shot FilmSpec). Critic rewrite scoring/revision was verified with the mock
+  writer; full critique rounds with a live model are not yet benchmarked.
+
 ## Tests
 
 ```

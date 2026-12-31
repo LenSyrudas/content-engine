@@ -427,8 +427,36 @@ spoken only by the shot that contains it. Music mood follows position (sparse
 opening, sustained middle, resolving close) and default sound effects are chosen
 from keywords in the beat. An optional `llm` hook accepts a planner function
 returning the same FilmSpec JSON and falls back to the deterministic plan with a
-note if it fails; the local llama.cpp writer is deliberately not wired yet, so
-the built-in planner is the working path.
+note if it fails.
+
+**Local script writer (alpha.20).** For a proper script rather than a shot list,
+`v4/server/screenplay.mjs` implements a multi-agent writing pipeline adapted from
+the NovelAgents architecture. The stages are: story architect (title, logline,
+theme, acts, beats), character designer (role, want, arc, voice and a filmable
+visual description), production designer (locations, palette, photographic style,
+sound world), scene outliner (sequential scenes with slugline, cast, purpose,
+action summary and camera/sound notes), scene writer (present-tense action, short
+speakable dialogue, camera, ambience/SFX/music and an opening keyframe prompt),
+script critic (scores story, dialogue, visual feasibility and audio, then rewrites
+scenes below a threshold), continuity supervisor (checks names, wardrobe, props,
+locations, time of day and repeated actions, then applies fixes), and screenplay
+formatter (standard sluglines, action, character cues, camera/sound notes and a
+readable script). The completed screenplay is stored as
+`content-engine/v4-screenplay` and converted into a validated FilmSpec where one
+scene becomes one shot.
+
+The writer is local-only by construction: every provider validates its base URL
+against loopback hosts (`localhost`, `127.0.0.1`, `::1`) and refuses anything else
+before a request is sent. It auto-detects Ollama on port 11434, LM Studio on
+1234/v1 and llama-server on 8080/v1, or accepts `CONTENT_ENGINE_WRITER_BASE_URL`.
+Ollama cloud models and embedding-only models are filtered out. Thinking-model
+reasoning is disabled for Ollama, context is capped at 8k for 16 GB GPUs, and a
+salvage parser closes truncated JSON from small local models. The writer server
+and model are not bundled; when none is running, the deterministic planner remains
+the working path. The pipeline is covered by unit tests against a mock writer and
+fake local endpoints, and was exercised live against a local Ollama `qwen3:8b`
+model (two-scene screenplay with a continuity fix applied). The critic rewrite loop
+and other writer servers are covered by tests but not yet benchmarked live.
 
 Three shot-flow options are exposed. **Mixed** alternates cuts and continuous
 motion; **Long take** makes every shot after the first continuous; **Cuts** gives
