@@ -108,6 +108,7 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
       contentEngine?.localOllama?.stop().catch(() => {}),
       contentEngine?.localKokoro?.stop().catch(() => {}),
       v4Registration?.supervisor?.stop().catch(() => {}),
+      v4Registration?.writer?.stop?.().catch(() => {}),
     ]);
     server.closeAllConnections();
     server.close(() => process.exit(0));

@@ -43,7 +43,7 @@ Usage:
 Options:
   --out <folder>       Destination folder (contains bundle.json, models/, wheels/, comfyui zip).
   --packs <list>       "all" (default) or comma-separated pack ids: z-image-turbo, ltx-2.5,
-                       ltx-2.5-refine, ace-step-1.5, kokoro-82m.
+                       ltx-2.5-refine, ace-step-1.5, kokoro-82m, writer-qwen3-8b.
   --exe <file>         Copy this portable ContentEngine exe into the output folder (ready-to-copy kit).
   --data-dir <folder>  Source v4 data dir (default: %LOCALAPPDATA%\\ContentEngineV4).
   --backend <name>     GPU wheelhouses to include: all (default: AMD rocm + NVIDIA cuda, so one kit

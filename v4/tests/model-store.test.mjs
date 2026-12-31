@@ -65,6 +65,15 @@ test('v4 models manifest is valid and contains the chosen realism stack', async 
   assert.ok(zImage.files.some((file) => file.path === 'diffusion_models/z_image_turbo_int8_convrot.safetensors' && file.sha256));
   assert.equal(manifest.packs['ace-step-1.5'].license.id, 'MIT');
   assert.equal(manifest.packs['ace-step-1.5'].files.some((file) => file.sha256), true);
+  const writer = manifest.packs['writer-qwen3-8b'];
+  assert.equal(writer.role, 'writer');
+  assert.equal(writer.gated, false);
+  assert.equal(writer.license.id, 'Apache-2.0');
+  const writerBytes = writer.files.reduce((sum, file) => sum + file.bytes, 0);
+  assert.ok(writerBytes > 5e9 && writerBytes < 5.2e9, `unexpected writer pack size ${writerBytes}`);
+  assert.ok(writer.files.every((file) => file.sha256));
+  assert.ok(writer.files.some((file) => file.path.endsWith('Qwen3-8B-Q4_K_M.gguf')));
+  assert.ok(writer.files.some((file) => file.path.includes('llama-') && file.path.includes('vulkan-x64.zip')));
 });
 
 test('licence acceptance gates install, then files download, verify and are not fetched twice', async (t) => {

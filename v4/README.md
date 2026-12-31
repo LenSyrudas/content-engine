@@ -31,7 +31,7 @@ custom nodes, no hand-exported API workflows and no compatibility patching.
 | Keyframes & character sheets | **Z-Image-Turbo 6B** (`z-image-turbo`) | 8-step, Apache-2.0, top photorealism/skin detail; Comfy-Org repack (INT8 ConvRot DiT, FP8 text encoder, VAE). | Apache-2.0 |
 | Original score | **ACE-Step 1.5 Turbo** (`ace-step-1.5`) | 8-step 4.8 GB DiT + 1.7 B 5 Hz LM planner + VAE; MIT licence, explicit commercial-use grant for generated music; runs on AMD/CUDA/Intel. | MIT |
 | Narration | Kokoro-82M ONNX (already owned by the product) or Qwen3-TTS 1.7B | Kokoro stays for fast CPU narration; Qwen3-TTS (Apache-2.0) is the later upgrade for expressive/cloned dialogue. | Apache-2.0 |
-| Writer / director | local Qwen3.8 27B GGUF via bundled llama.cpp worker | No external Ollama service required. | model-specific |
+| Writer / director (optional) | **Qwen3 8B script writer** (`writer-qwen3-8b`) | Qwen3-8B Q4_K_M GGUF (5.03 GB) + llama.cpp b13863 Windows Vulkan server (MIT, ~31 MB zip); no external Ollama required; CPU fallback. External Ollama / LM Studio / llama-server also supported. | Apache-2.0 / MIT |
 
 Rejected: Wan 2.5/2.6/3.0/HappyWan (closed API, no weights); Qwen-Image-2.1 / FLUX.2 dev / klein 9B
 (non-commercial); Stable Audio Open (revenue-threshold); MiniMax H3 (optional only: territory
@@ -244,6 +244,37 @@ Project: `a-lighthouse-keeper-opens-the-lantern-b3e3f690` under `%LOCALAPPDATA%\
   (plot → cast → world → outline → scenes → continuity found 1 issue and the fixer corrected it →
   formatted script + 2-shot FilmSpec). Critic rewrite scoring/revision was verified with the mock
   writer; full critique rounds with a live model are not yet benchmarked.
+
+## Phase 4.6 status (bundled script-writer model — alpha.21)
+
+- **New optional model pack `writer-qwen3-8b`** (~5.06 GB) in `v4/models.json`: official
+  `Qwen/Qwen3-8B-GGUF` `Qwen3-8B-Q4_K_M.gguf` (5,027,783,488 bytes, SHA-256 pinned, Apache-2.0) and
+  `llama-b13863-bin-win-vulkan-x64.zip` (31,264,206 bytes, SHA-256 pinned, llama.cpp MIT, Vulkan
+  build). One binary works on AMD and NVIDIA Windows GPUs; installs through the existing Models page,
+  SHA-256 verification and offline kit (`--packs all` or `...,writer-qwen3-8b`). No Ollama or
+  LM Studio needed.
+- **`v4/server/writer-runtime.mjs`**: app-owned runtime. Extracts the zip with a built-in zlib zip
+  reader (no external unzip, path-traversal guarded) into `v4/models/writer/llama.cpp-b13863-vulkan`,
+  spawns `llama-server.exe -m <gguf> --host 127.0.0.1 --port <ephemeral> -c 8192 -ngl 99 --parallel 1
+  --no-webui --reasoning-budget 0`, polls `/health`, retries once with `-ngl 0` (CPU) if the GPU
+  launch exits early, and exposes stop/idle-stop. The server is loopback-only, stops after 3 idle
+  minutes, is killed on shutdown, is stopped before `/api/v4/models/:id/remove`, and is stopped
+  before `/api/v4/film` starts rendering so it never holds VRAM during LTX-2.5 shots.
+- **Writer service**: bundled pack is used automatically unless explicit `CONTENT_ENGINE_WRITER_*` /
+  `NOVEL_LLM_*` is set; status reports `managed: true`, `provider: 'llama.cpp'`, `model: 'qwen3-8b'`;
+  generation sends a `writer:load` stage while the model starts and schedules idle stop afterwards.
+- **UI**: Films writer status shows "Bundled script writer ready: qwen3-8b (llama.cpp) — runs on your
+  GPU, no Ollama needed."; Models page lists the new `writer` pack card with its licence/files.
+- **Tests**: `v4/tests/writer-runtime.test.mjs` (zip extraction + traversal rejection, fake
+  llama-server startup/args/reuse/stop, CPU fallback, missing-file/startup errors, service routing
+  through managed runtime, explicit-endpoint priority), manifest assertions and API stop-before-render
+  check. **69 v4 tests pass.**
+- **Live check:** generated a 2-scene screenplay through the bundled runtime on the build machine
+  (NVIDIA GPU, Vulkan llama.cpp b13863, Qwen3-8B Q4_K_M, `-ngl 99`): all stages ran, the continuity
+  checker found 1 issue, the fixer applied it, the screenplay formatted and the server stopped
+  cleanly (`stopped: true`) in ~30 s. First run that exposed an idle-timer race (server killed after
+  60 s mid-generation) led to removing the idle timer from `ensureStarted`; it is now armed only
+  after a generation finishes, and a unit test covers it. AMD RX 9070 XT live run still pending.
 
 ## Tests
 

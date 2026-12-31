@@ -15,18 +15,19 @@ and exports a web MP4, a ProRes 422 HQ master, captions and a SHA-256 delivery m
 > folder for PCs without internet); alpha.17 fixes the deterministic story planner so every shot is a
 > distinct, progressive step in the scene; alpha.18 adds **NVIDIA CUDA 12.8** support alongside AMD
 > ROCm in the same single app (auto-detected at startup); alpha.19 makes one offline kit carry
-> wheelhouses for both GPU vendors; alpha.20 embeds a **multi-agent local script writer** (below).
-> Desktop smoke tests also pass on the build machine. The previous stable v3.9.13 release remains on
-> GitHub Releases.
+> wheelhouses for both GPU vendors; alpha.20 embeds a **multi-agent local script writer**;
+> alpha.21 adds a **bundled script-writer model pack** (Qwen3-8B + llama.cpp Vulkan runtime) so the
+> writer needs no Ollama or LM Studio. Desktop smoke tests also pass on the build machine. The
+> previous stable v3.9.13 release remains on GitHub Releases.
 
 ## Download & run (packaged app)
 
 Prebuilt Windows artifacts are attached to the latest v4 prerelease on
 [GitHub Releases](https://github.com/LenSyrudas/content-engine/releases):
 
-- **`ContentEngine-4.0.0-alpha.20.exe`** — portable app. Double-click; no install step.
-- **`ContentEngine-Setup-4.0.0-alpha.20.exe`** — NSIS installer (Start Menu / Desktop shortcut).
-- `SHA256SUMS-v4.0.0-alpha.20.txt` — checksums for both artifacts.
+- **`ContentEngine-4.0.0-alpha.21.exe`** — portable app. Double-click; no install step.
+- **`ContentEngine-Setup-4.0.0-alpha.21.exe`** — NSIS installer (Start Menu / Desktop shortcut).
+- `SHA256SUMS-v4.0.0-alpha.21.txt` — checksums for both artifacts.
 
 The app is unsigned (`Unknown Publisher` warning → More info → Run anyway). Both packages bundle
 the UI, the v4 local API, the hidden engine launcher and the bundled Python 3.12 base runtime
@@ -46,6 +47,9 @@ the UI, the v4 local API, the hidden engine launcher and the bundled Python 3.12
    - Optional LTX-2.5 DFR quality pack (~1.9 GB): pixel-spatial detailing IC-LoRA (from the separate
      gated `Lightricks/LTX-2.5-22b-IC-LoRA-Pixel-Spatial-Upscaler` repo — accept its terms too),
      temporal ×2 upscaler, duration head and the bf16 high-fidelity VAE
+   - Optional **Qwen3 8B script writer** (~5.1 GB, Apache-2.0): Qwen3-8B Q4_K_M GGUF plus the
+     llama.cpp b13863 Vulkan server (MIT). Runs on AMD or NVIDIA via Vulkan (CPU fallback); after
+     install the **Write script** button works on its own — no Ollama or LM Studio needed
 
 Then open **Films**, write a brief, **Plan shots**, review the shot list and **Render film**. A 20 s
 four-shot film takes roughly 30–35 minutes on an RX 9070 XT in Standard quality (about 8 min per 5 s
@@ -53,7 +57,8 @@ four-shot film takes roughly 30–35 minutes on an RX 9070 XT in Standard qualit
 
 ### Local script writer — a proper screenplay, written on your machine
 
-If a local LLM server is running, Films shows **Local writer ready** and a **Write script** button.
+Install the optional **Qwen3 8B script writer** pack on the Models page (or already have Ollama /
+LM Studio running) and Films shows the writer as ready with a **Write script** button.
 The multi-agent pipeline in `v4/server/screenplay.mjs` was adapted from the NovelAgents architecture:
 it breaks the story, designs the cast, builds the world/locations, outlines scenes, writes each
 scene as a shootable beat (action, dialogue, camera, ambience/SFX/music, keyframe prompt), sends every
@@ -63,19 +68,28 @@ as a readable screenplay with per-scene critic scores, and **Render film** saves
 The writer handles up to 24 scenes per run (e.g. 120 s at 5 s per shot); for longer films render in
 parts or use **Plan shots** (up to 60 shots).
 
-- **Writer servers detected automatically (loopback only):** Ollama `127.0.0.1:11434`, LM Studio
+- **Bundled writer (recommended):** after installing the `writer-qwen3-8b` pack, Content Engine
+  launches its own llama.cpp server from the model store on an ephemeral `127.0.0.1` port when you
+  click **Write script**, using the Qwen3-8B GGUF on your GPU (Vulkan) with an automatic CPU
+  fallback. It never asks for Ollama or LM Studio, stops after 3 idle minutes, and is stopped
+  immediately before a film render starts so it does not hold VRAM that LTX-2.5 needs.
+- **External servers still supported (loopback only):** Ollama `127.0.0.1:11434`, LM Studio
   `127.0.0.1:1234/v1`, or llama-server `127.0.0.1:8080/v1`; or set `CONTENT_ENGINE_WRITER_BASE_URL`
-  (and optionally `CONTENT_ENGINE_WRITER_MODEL` / `CONTENT_ENGINE_WRITER_API_KEY`).
+  (and optionally `CONTENT_ENGINE_WRITER_MODEL` / `CONTENT_ENGINE_WRITER_API_KEY`). An explicit
+  endpoint takes priority over the bundled writer; otherwise Ollama etc. are used when the bundled
+  pack is not installed.
 - **Local-only by construction:** every writer URL must resolve to `localhost` / `127.0.0.1` / `::1`
-  — non-loopback URLs are refused before any request is sent. Nothing leaves your PC.
-- **No writer model is bundled:** the Ollama/LM Studio server and model (for example `qwen3:8b`) are
-  external prerequisites, just as they are for NovelAgents. Without one, use **Plan shots** (the
-  deterministic planner still works offline).
+  — non-loopback URLs are refused before any request is sent, and the bundled server binds only to
+  `127.0.0.1`. Nothing leaves your PC.
+- **No writer model at all?** Use **Plan shots** — the deterministic planner still works offline.
 - **API:** `GET /api/v4/writer/status`, `POST /api/v4/screenplay` (returns a screenplay + FilmSpec),
   then `POST /api/v4/film` with `{ spec, screenplay }` to render and keep the script on the project.
-- **Status:** verified live with local Ollama `qwen3:8b` (a 2-scene screenplay with continuity fix)
-  and covered by unit tests against a mock writer and fake local endpoints (including the critic
-  rewrite loop and LM Studio / llama-server adapters). Small local models vary in JSON reliability;
+- **Status:** verified live with the bundled `writer-qwen3-8b` pack (llama.cpp Vulkan + Qwen3-8B on
+  the build machine's NVIDIA GPU): a 2-scene screenplay including a continuity fix in ~30 s, and
+  with local Ollama `qwen3:8b`. Covered by unit tests against a mock writer, fake local endpoints and
+  a fake bundled process (including the critic rewrite loop, CPU fallback and LM Studio /
+  llama-server adapters). Not yet verified live on AMD hardware (the same Vulkan binary is used) or
+  with critic rewrite rounds against a real model. Small local models vary in JSON reliability;
   prefer an instruct model that follows JSON well, such as `qwen3:8b` or `qwen3:14b`.
 
 ### Story planning — every shot is a different step in the scene
@@ -109,12 +123,13 @@ rather than dropped.
 On the machine that already has the models/runtime installed (extract the source zip to get the script):
 
 ```powershell
-node v4\scripts\export-offline.mjs --out "E:\ContentEngineOffline" --packs all --exe "C:\path\to\ContentEngine-4.0.0-alpha.20.exe"
+node v4\scripts\export-offline.mjs --out "E:\ContentEngineOffline" --packs all --exe "C:\path\to\ContentEngine-4.0.0-alpha.21.exe"
 ```
 
-This produces one ready-to-copy folder (~66 GB, needs `E:` free space) containing:
+With every optional pack installed this produces one ready-to-copy folder (~71 GB, needs `E:` free
+space) containing:
 - the portable exe + `bundle.json` + `README-OFFLINE.txt`
-- `models\` — all selected packs (~61 GB; `--packs` accepts `all` or a comma list, `--skip-wheels --skip-engine` makes a models-only kit)
+- `models\` — all selected packs (~66 GB; `--packs` accepts `all` or a comma list; `--skip-wheels --skip-engine` makes a models-only kit). `--packs all` exports only packs installed on this PC — if you have not installed the new `writer-qwen3-8b` pack yet, either install it first (Models page) or list the older packs explicitly: `--packs z-image-turbo,ltx-2.5,ace-step-1.5,kokoro-82m` (add `ltx-2.5-refine` if installed).
 - `wheels\rocm\` + `wheels\cuda\` — pip wheelhouses for both GPU vendors (AMD ROCm 7.2.1 and NVIDIA CUDA 12.8, each with PyTorch + all requirements + pip/build tools) + `get-pip.py`
 - `comfyui-0.48.2.zip`
 
@@ -218,7 +233,7 @@ python scripts\render_whitepaper.py   # regenerate docs\Content-Engine-v4-Whitep
 Packaged smoke test against the built artifacts:
 
 ```powershell
-node tests\desktop_smoke.mjs "release\ContentEngine-4.0.0-alpha.20.exe"
+node tests\desktop_smoke.mjs "release\ContentEngine-4.0.0-alpha.21.exe"
 node tests\desktop_smoke.mjs "release\build-4.0.0-alpha.19-<pid>\win-unpacked\Content Engine.exe"
 ```
 

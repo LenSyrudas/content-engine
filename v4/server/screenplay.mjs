@@ -583,19 +583,55 @@ export function createMockWriterLLM({ criticScore = 8, criticSequence = null, co
   };
 }
 
-/** Service wrapper used by the API: detects a local writer and generates screenplays. */
-export function createWriterService({ env = process.env, fetchImpl = (...args) => fetch(...args) } = {}) {
+/**
+ * Service wrapper used by the API: prefers the bundled llama.cpp writer pack when installed
+ * (unless an explicit CONTENT_ENGINE_WRITER_* / NOVEL_LLM_* endpoint is set), then falls back
+ * to auto-detected local Ollama / LM Studio / llama-server.
+ */
+export function createWriterService({ env = process.env, fetchImpl = (...args) => fetch(...args), managedWriter = null, managedModel = 'qwen3-8b' } = {}) {
+  const explicitBaseUrl = () => env.CONTENT_ENGINE_WRITER_BASE_URL || env.NOVEL_LLM_BASE_URL || '';
+
+  async function managedInstalled() {
+    if (!managedWriter || explicitBaseUrl()) return false;
+    try { return await managedWriter.installed(); } catch { return false; }
+  }
+
   return {
     async status() {
+      if (await managedInstalled()) {
+        const state = managedWriter.state?.() || {};
+        return {
+          available: true, managed: true, provider: 'llama.cpp', model: state.model || managedWriter.model || managedModel,
+          baseUrl: state.baseUrl || 'bundled', models: [state.model || managedWriter.model || managedModel], running: Boolean(state.running),
+        };
+      }
       const detected = await detectWriterLLM({ env, fetchImpl });
       return detected.available
-        ? { available: true, provider: detected.provider, model: detected.model, baseUrl: detected.baseUrl, models: detected.models || [] }
-        : { available: false, reason: detected.reason, checked: detected.checked || [] };
+        ? { available: true, managed: false, provider: detected.provider, model: detected.model, baseUrl: detected.baseUrl, models: detected.models || [] }
+        : { available: false, managed: false, reason: detected.reason, checked: detected.checked || [] };
     },
-    async generate(options) {
-      const detected = await detectWriterLLM({ env, fetchImpl });
-      if (!detected.available) throw new Error(detected.reason);
-      return generateScreenplay({ ...options, llm: detected.llm });
+    async generate(options = {}) {
+      let llm = null;
+      if (await managedInstalled()) {
+        const started = await managedWriter.ensureStarted({ onStage: options.onStage });
+        const model = started.model || managedWriter.model || managedModel;
+        llm = createOpenAICompatibleLLM({
+          baseUrl: `${String(started.baseUrl).replace(/\/$/, '')}/v1`, model, fetchImpl, timeoutMs: 300000, adapter: 'llama.cpp',
+        });
+        llm.provider = 'llama.cpp';
+      } else {
+        const detected = await detectWriterLLM({ env, fetchImpl });
+        if (!detected.available) throw new Error(detected.reason);
+        llm = detected.llm;
+      }
+      try {
+        return await generateScreenplay({ ...options, llm });
+      } finally {
+        managedWriter?.scheduleStop?.();
+      }
+    },
+    async stop() {
+      return managedWriter?.stop ? managedWriter.stop() : { stopped: false };
     },
   };
 }

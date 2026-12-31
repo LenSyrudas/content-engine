@@ -494,8 +494,11 @@ export default function FilmsPage({ state, projects, reloadProjects, refreshStat
               <PenLine size={14} />
               <span>
                 {writerStatus === null ? 'Checking for a local writer model…'
-                  : writerStatus.available ? `Local writer ready: ${writerStatus.model} (${writerStatus.provider}) — writes a full screenplay on its own.`
-                    : 'No local writer model found — start Ollama (127.0.0.1:11434) or LM Studio / llama-server (127.0.0.1:1234/v1), or use Plan shots.'}
+                  : writerStatus.available
+                    ? writerStatus.managed
+                      ? `Bundled script writer ready: ${writerStatus.model} (llama.cpp) — runs on your GPU, no Ollama needed.`
+                      : `Local writer ready: ${writerStatus.model} (${writerStatus.provider}) — writes a full screenplay on its own.`
+                    : 'No writer model yet — install Qwen3 8B script writer on the Models page, or start Ollama / LM Studio / llama-server, or use Plan shots.'}
               </span>
               <button className="ghost small" onClick={refreshWriterStatus} disabled={writerChecking || busy}>{writerChecking ? 'Checking…' : 'Check again'}</button>
             </div>

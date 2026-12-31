@@ -65,7 +65,9 @@ test('v4 API exposes model store, licence/install jobs, runtime install and gene
   };
   let writerAvailable = true;
   const writerStages = [];
+  let writerStops = 0;
   const writer = {
+    stop: async () => { writerStops += 1; return { stopped: false }; },
     status: async () => (writerAvailable
       ? { available: true, provider: 'mock', model: 'mock-writer', baseUrl: 'mock', models: ['mock-writer'] }
       : { available: false, reason: 'No local writer model found.', checked: ['http://127.0.0.1:11434'] }),
@@ -219,6 +221,7 @@ test('v4 API exposes model store, licence/install jobs, runtime install and gene
   assert.equal(savedScripted.screenplay.scriptText, scriptDone.result.screenplay.scriptText);
   assert.equal(filmCalls[3].projectId, scriptedJob.result.id);
   assert.equal(filmCalls[3].spec, null);
+  assert.ok(writerStops >= 1, 'starting a film render stops the writer runtime to free GPU memory');
   writerAvailable = false;
   assert.equal((await postJson('/api/v4/screenplay', { brief: 'Anything' })).status, 400);
   // Delivery files and shot previews are served from inside the project folder only.

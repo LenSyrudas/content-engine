@@ -8,6 +8,7 @@ import { createProjectStore } from './project.mjs';
 import { createPythonDownloader } from './python-download.mjs';
 import { runKeyframeToShot, runSequence } from './scene.mjs';
 import { createWriterService } from './screenplay.mjs';
+import { createWriterRuntime } from './writer-runtime.mjs';
 import { planFilm } from './story.mjs';
 import { renderLtx25T2v, renderZImageTurbo } from './workflows.mjs';
 
@@ -29,7 +30,8 @@ export async function registerV4Routes(app, options) {
   const supervisor = options.supervisor || createEngineSupervisor({ dataRoot, runtime });
   const projects = options.projectStore || createProjectStore({ dataRoot });
   const runFilmImpl = options.runFilm || runFilm;
-  const writer = options.writer || createWriterService();
+  const writerRuntime = options.writerRuntime || (options.writer ? null : createWriterRuntime({ dataRoot, manifest, store }));
+  const writer = options.writer || createWriterService({ managedWriter: writerRuntime });
   const planOptions = (body = {}) => ({
     brief: String(body.brief || ''), title: body.title, style: body.style, aspectRatio: body.aspectRatio,
     targetSeconds: body.targetSeconds, secondsPerShot: body.secondsPerShot, seed: body.seed, takes: body.takes,
@@ -111,7 +113,11 @@ export async function registerV4Routes(app, options) {
   });
 
   app.delete('/api/v4/models/:id', async (req, res) => {
-    try { res.json({ pack: await store.removePack(req.params.id) }); }
+    try {
+      // Stop the bundled writer server before its files are deleted (Windows locks running exes).
+      try { await writer.stop?.(); } catch { /* not running */ }
+      res.json({ pack: await store.removePack(req.params.id) });
+    }
     catch (error) { res.status(400).json({ error: error.message }); }
   });
 
@@ -422,6 +428,8 @@ export async function registerV4Routes(app, options) {
         projectId = created.id;
         spec = null;
       }
+      // The script writer runs on the GPU too; release its VRAM before rendering shots.
+      try { await writer.stop?.(); } catch { /* writer may not be running */ }
       const job = startJob('film', body.resume ? 'Resume film render' : 'Generate film (shots → score → narration → mix → delivery)', async () => runFilmImpl({
         supervisor, store, dataRoot, projectStore: projects,
         projectId, spec, options: body.options || {},
@@ -435,5 +443,5 @@ export async function registerV4Routes(app, options) {
     }
   });
 
-  return { store, runtime, supervisor, jobs, projects };
+  return { store, runtime, supervisor, jobs, projects, writer };
 }

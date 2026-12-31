@@ -447,16 +447,27 @@ scene becomes one shot.
 
 The writer is local-only by construction: every provider validates its base URL
 against loopback hosts (`localhost`, `127.0.0.1`, `::1`) and refuses anything else
-before a request is sent. It auto-detects Ollama on port 11434, LM Studio on
-1234/v1 and llama-server on 8080/v1, or accepts `CONTENT_ENGINE_WRITER_BASE_URL`.
+before a request is sent. The primary path is the optional `writer-qwen3-8b` model
+pack (~5.1 GB): the official Qwen3-8B Q4_K_M GGUF (Apache-2.0) and the llama.cpp
+b13863 Windows Vulkan server (MIT), installed through the same SHA-256 verified
+model store and offline kit as the film models. When the pack is installed, the
+service launches `llama-server.exe` from the app-owned model store on an ephemeral
+`127.0.0.1` port, with the model on the GPU via Vulkan (one binary works on AMD and
+NVIDIA) and an automatic `-ngl 0` CPU retry if the GPU launch exits early. The
+server runs with an 8k context, reasoning disabled, one slot and no web UI; it stops
+after three idle minutes and is stopped immediately before a film render begins so
+it never holds VRAM that LTX-2.5 needs. An explicit `CONTENT_ENGINE_WRITER_BASE_URL`
+still overrides the pack; otherwise auto-detected Ollama (port 11434), LM Studio
+(1234/v1) and llama-server (8080/v1) are used when the pack is not installed.
 Ollama cloud models and embedding-only models are filtered out. Thinking-model
-reasoning is disabled for Ollama, context is capped at 8k for 16 GB GPUs, and a
-salvage parser closes truncated JSON from small local models. The writer server
-and model are not bundled; when none is running, the deterministic planner remains
-the working path. The pipeline is covered by unit tests against a mock writer and
-fake local endpoints, and was exercised live against a local Ollama `qwen3:8b`
-model (two-scene screenplay with a continuity fix applied). The critic rewrite loop
-and other writer servers are covered by tests but not yet benchmarked live.
+reasoning is disabled for Ollama too, context is capped at 8k for 16 GB GPUs, and a
+salvage parser closes truncated JSON from small local models. With neither the
+pack nor an external server, the deterministic planner remains the working path.
+The pipeline is covered by unit tests against a mock writer, fake local endpoints
+and a fake bundled process, and was exercised live against Ollama `qwen3:8b` and
+the bundled runtime (two-scene screenplays with a continuity fix applied). The
+critic rewrite loop and external LM Studio / llama-server adapters are covered by
+tests but not yet benchmarked live.
 
 Three shot-flow options are exposed. **Mixed** alternates cuts and continuous
 motion; **Long take** makes every shot after the first continuous; **Cuts** gives

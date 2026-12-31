@@ -246,6 +246,34 @@
           "sha256": "bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d"
         }
       ]
+    },
+    "writer-qwen3-8b": {
+      "label": "Qwen3 8B script writer — bundled llama.cpp runtime",
+      "role": "writer",
+      "required": false,
+      "dependsOn": [],
+      "gated": false,
+      "license": {
+        "id": "Apache-2.0",
+        "url": "https://huggingface.co/Qwen/Qwen3-8B-GGUF",
+        "requireAcceptance": false,
+        "summary": "Qwen3-8B GGUF (Apache-2.0) for the local multi-agent script writer plus llama.cpp b13863 Vulkan server binaries (MIT). Runs on AMD or NVIDIA Windows GPUs via Vulkan, falls back to CPU; no Ollama or LM Studio needed."
+      },
+      "alsoConsider": "Optional ~5.1 GB pack. Once installed, the Films page Write script button uses it automatically: llama-server starts on 127.0.0.1 for writing and is stopped before film rendering so it never holds VRAM during LTX-2.5 shots.",
+      "files": [
+        {
+          "path": "writer/llama-b13863-bin-win-vulkan-x64.zip",
+          "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13863/llama-b13863-bin-win-vulkan-x64.zip",
+          "bytes": 31264206,
+          "sha256": "20467695d754d1339914a7415156fe6de7cec3fa73f15d95ece4d4710a19968b"
+        },
+        {
+          "path": "writer/Qwen3-8B-Q4_K_M.gguf",
+          "url": "https://huggingface.co/Qwen/Qwen3-8B-GGUF/resolve/main/Qwen3-8B-Q4_K_M.gguf",
+          "bytes": 5027783488,
+          "sha256": "d98cdcbd03e17ce47681435b5150e34c1417f50b5c0019dd560e4882c5745785"
+        }
+      ]
     }
   },
   "runtimes": {
