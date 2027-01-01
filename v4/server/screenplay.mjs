@@ -349,31 +349,135 @@ export function formatScreenplay(screenplay) {
   return lines.join('\n');
 }
 
-export function buildFilmSpecFromScreenplay(screenplay, { continuity = 'mixed', quality = 'standard', takes = 1, seed = 42, aspectRatio = '16:9' } = {}) {
+// Distinct Kokoro-82M voices assigned to cast members in screenplay order (all names are valid voices).
+const CHARACTER_VOICES = ['cedar', 'alloy', 'nova', 'onyx', 'sage', 'coral', 'echo', 'fable', 'shimmer', 'verse', 'ballad', 'marin'];
+
+export function normalizeSceneShots(value) {
+  if (value === 'auto') return 'auto';
+  const number = Number(value);
+  return [1, 2, 3].includes(number) ? number : 1;
+}
+
+/** Distributes a shot budget across scenes (each scene gets 1..max shots, richer/dialogue scenes first). */
+export function allocateSceneShots(scenes, sceneShots = 1, targetShots = null) {
+  const list = Array.isArray(scenes) ? scenes : [];
+  if (!list.length) return [];
+  const mode = normalizeSceneShots(sceneShots);
+  if (mode === 1) return list.map(() => 1);
+  const maxPerScene = mode === 'auto' ? 3 : mode;
+  const wanted = Number(targetShots);
+  const total = Math.min(60, Math.max(list.length, Math.min(list.length * maxPerScene,
+    Number.isFinite(wanted) && wanted > 0 ? Math.round(wanted) : list.length * maxPerScene)));
+  const base = Math.floor(total / list.length);
+  let extra = total - base * list.length;
+  const counts = list.map(() => base);
+  const priority = list.map((scene, index) => ({
+    index,
+    richness: (scene.dialogue?.length || 0) * 120 + String(scene.action || scene.actionSummary || '').length + (scene.characters?.length || 0) * 10,
+  })).sort((a, b) => b.richness - a.richness || a.index - b.index);
+  for (const item of priority) {
+    if (extra <= 0) break;
+    if (counts[item.index] < maxPerScene) { counts[item.index] += 1; extra -= 1; }
+  }
+  return counts;
+}
+
+function sceneRoleSequence(count) {
+  if (count <= 1) return ['action'];
+  if (count === 2) return ['establishing', 'action'];
+  return ['establishing', 'action', 'reaction'];
+}
+
+function shotModeForRole(role, roleCount, shotIndex, continuity) {
+  if (roleCount > 1) {
+    if (continuity === 'cuts') return 'i2v';
+    if (continuity === 'continuous') return shotIndex === 0 ? 'i2v' : 'continuous';
+    if (role === 'establishing') return 'i2v';
+    if (role === 'action') return 'continuous';
+    return 'i2v';
+  }
+  if (continuity === 'continuous') return shotIndex === 0 ? 'i2v' : 'continuous';
+  if (continuity === 'cuts') return 'i2v';
+  return shotIndex === 0 || shotIndex % 2 === 0 ? 'i2v' : 'continuous';
+}
+
+export function buildFilmSpecFromScreenplay(screenplay, {
+  continuity = 'mixed', quality = 'standard', takes = 1, seed = 42, aspectRatio = '16:9',
+  sceneShots = screenplay.shotPlan?.sceneShots ?? 1, targetShots = screenplay.shotPlan?.targetShots ?? null,
+} = {}) {
   const [width, height] = ASPECT_RATIOS[screenplay.aspectRatio || aspectRatio] || ASPECT_RATIOS['16:9'];
   const cast = screenplay.characters.map((c) => ({ name: c.name, description: [c.description, c.visual].filter(Boolean).join(' ') }));
   const locations = screenplay.locations.map((l) => ({ name: l.name, description: [l.description, l.look].filter(Boolean).join(' ') }));
-  const shots = screenplay.scenes.map((scene, index) => {
-    const mode = continuity === 'continuous' ? (index === 0 ? 'i2v' : 'continuous')
-      : continuity === 'cuts' ? 'i2v'
-        : (index === 0 || index % 2 === 0 ? 'i2v' : 'continuous');
-    const spoken = scene.dialogue.map((line) => line.line).join(' ');
-    const matchedCast = cast.filter((c) => scene.characters.includes(c.name));
-    const style = [screenplay.style, screenplay.genre].filter(Boolean).join(', ');
+  const style = [screenplay.style, screenplay.genre].filter(Boolean).join(', ');
+  const mode = normalizeSceneShots(sceneShots);
+  const allocations = allocateSceneShots(screenplay.scenes, mode, targetShots);
+  const voiceBySpeaker = new Map();
+  screenplay.characters.forEach((character, index) => voiceBySpeaker.set(String(character.name).toLowerCase(), CHARACTER_VOICES[index % CHARACTER_VOICES.length]));
+  const voiceFor = (speaker, sceneCharacters = []) => voiceBySpeaker.get(String(speaker || '').toLowerCase())
+    || voiceBySpeaker.get(String(sceneCharacters[0] || '').toLowerCase()) || CHARACTER_VOICES[0];
+  const shots = [];
+  let globalIndex = 0;
+  screenplay.scenes.forEach((scene, sceneIndex) => {
+    const roleCount = allocations[sceneIndex] || 1;
+    const roles = sceneRoleSequence(roleCount);
+    const sceneLines = (scene.dialogue || [])
+      .map((line) => ({ speaker: String(line.speaker || '').trim(), line: String(line.line || '').trim() }))
+      .filter((line) => line.line);
+    // Three-shot scenes split the dialogue across the action and reaction beats so two speakers get
+    // different shots/voices; shorter scenes keep all lines on the action beat.
+    let linesByRole = { action: sceneLines };
+    if (roles.includes('reaction') && sceneLines.length > 1) {
+      const cut = Math.ceil(sceneLines.length / 2);
+      linesByRole = { action: sceneLines.slice(0, cut), reaction: sceneLines.slice(cut) };
+    }
+    const sound = scene.sound && typeof scene.sound === 'object' ? scene.sound : {};
+    const matchedCast = cast.filter((c) => (scene.characters || []).some((name) => String(name).toLowerCase() === c.name.toLowerCase()));
+    const castForShot = matchedCast.length ? matchedCast : cast;
+    const location = locations.find((l) => String(l.name).toLowerCase() === String(scene.location || '').toLowerCase()) || null;
+    const heading = sceneHeading(scene);
     const beat = scene.action || scene.actionSummary || scene.title;
-    const keyframePrompt = scene.keyframePrompt
-      || composeKeyframePrompt({ beat: `${sceneHeading(scene)}. ${scene.actionSummary || beat}`, style, characters: matchedCast.length ? matchedCast : cast, location: locations.find((l) => l.name === scene.location) || null });
-    const promptBase = composeShotPrompt({
-      beat, style, dialogue: spoken, sfx: scene.sound.sfx, ambience: scene.sound.ambience, musicMood: scene.sound.music,
-      characters: matchedCast.length ? matchedCast : cast,
+    const locationDescription = location?.description ? `${String(location.description).replace(/[.\s]+$/, '')}. ` : '';
+    const placeName = scene.location || location?.name || 'the location';
+    const timeWord = String(scene.timeOfDay || 'day').toLowerCase();
+    const establishingBeat = `Wide establishing shot of ${placeName} in the ${timeWord}. ${locationDescription}${matchedCast.length ? `${matchedCast.map((c) => c.name).join(' and ')} in frame. ` : ''}The place settles before the action begins.`;
+    const reactionSpeaker = linesByRole.reaction?.[0]?.speaker || sceneLines[sceneLines.length - 1]?.speaker || matchedCast[0]?.name || 'the lead';
+    const purposeText = scene.purpose ? ` The moment turns on ${String(scene.purpose).replace(/[.\s]+$/, '')}.` : '';
+    const reactionBeat = `Close-up reaction on ${reactionSpeaker}: a quiet beat as the weight of the moment lands. Micro-expressions, breath, a slight shift in the eyes.${purposeText}`;
+    const establishingKeyframe = composeKeyframePrompt({ beat: `${heading}. ${establishingBeat}`, style, characters: castForShot, location });
+    const reactionKeyframe = composeKeyframePrompt({ beat: `${heading}. ${reactionBeat}`, style, characters: castForShot, location });
+    roles.forEach((role, roleIndex) => {
+      const shotIndex = globalIndex;
+      globalIndex += 1;
+      const shotMode = shotModeForRole(role, roles.length, shotIndex, continuity);
+      const roleLines = linesByRole[role] || [];
+      const dialogueLines = roleLines.map((line) => ({ speaker: line.speaker, line: line.line, voice: voiceFor(line.speaker, scene.characters) }));
+      const spoken = dialogueLines.map((line) => line.line).join(' ');
+      const shotBeat = role === 'establishing' ? establishingBeat : role === 'reaction' ? reactionBeat : beat;
+      const camera = role === 'establishing' ? 'wide establishing shot, slow cinematic push-in'
+        : role === 'reaction' ? `close-up on ${reactionSpeaker}, slow push-in, shallow depth of field`
+          : (scene.camera || 'slow cinematic push-in');
+      const promptBase = composeShotPrompt({
+        beat: shotBeat, style, dialogue: spoken, sfx: sound.sfx || '', ambience: sound.ambience || '', musicMood: sound.music || '',
+        characters: castForShot,
+      });
+      const prompt = `${promptBase} Camera: ${camera}.`;
+      const defaultKeyframe = composeKeyframePrompt({ beat: `${heading}. ${scene.actionSummary || beat}`, style, characters: castForShot, location });
+      const keyframePrompt = role === 'establishing' ? establishingKeyframe
+        : role === 'reaction' ? reactionKeyframe
+          : (scene.keyframePrompt || defaultKeyframe);
+      const isLastRole = roleIndex === roles.length - 1;
+      let lastFramePrompt = isLastRole ? (scene.lastFramePrompt || '') : '';
+      if (shotMode === 'continuous' && quality !== 'standard') lastFramePrompt = '';
+      const suffix = role === 'establishing' ? 'est' : role === 'reaction' ? 'react' : 'act';
+      const id = roles.length === 1 ? scene.id : `${scene.id}-${suffix}`;
+      shots.push({
+        id, mode: shotMode, quality, seconds: scene.durationSeconds, width, height,
+        seed: Math.trunc(seed) + shotIndex * 7919, takes,
+        prompt, keyframePrompt, lastFramePrompt,
+        dialogue: spoken, dialogueLines,
+        sfx: sound.sfx || '', ambience: sound.ambience || '', musicMood: sound.music || '',
+      });
     });
-    const prompt = `${promptBase} Camera: ${scene.camera}.`;
-    return {
-      id: scene.id, mode, quality, seconds: scene.durationSeconds, width, height,
-      seed: Math.trunc(seed) + index * 7919, takes,
-      prompt, keyframePrompt, lastFramePrompt: mode === 'continuous' && quality !== 'standard' ? '' : (scene.lastFramePrompt || ''),
-      dialogue: spoken, sfx: scene.sound.sfx, ambience: scene.sound.ambience, musicMood: scene.sound.music,
-    };
   });
   const totalSeconds = shots.reduce((sum, shot) => sum + shot.seconds, 0);
   return validateFilmSpec({
@@ -389,15 +493,19 @@ export function buildFilmSpecFromScreenplay(screenplay, { continuity = 'mixed', 
  */
 export async function generateScreenplay({
   brief, title = '', style = '', genre = '', llm, targetSeconds = 20, secondsPerShot = 5, shotCount = null,
-  aspectRatio = '16:9', continuity = 'mixed', quality = 'standard', takes = 1, seed = 42,
+  aspectRatio = '16:9', continuity = 'mixed', quality = 'standard', takes = 1, seed = 42, sceneShots = 1,
   characters = [], locations = [], critiqueRounds = 1, criticThreshold = 7, onStage, signal,
 } = {}) {
   if (!llm || typeof llm.complete !== 'function') throw new Error('A local writer LLM is required to write a screenplay.');
   const premise = String(brief || '').trim();
   if (!premise) throw new Error('A story brief is required to write a screenplay.');
   const shotSeconds = Math.min(15, Math.max(1, Number(secondsPerShot) || 5));
-  const count = Math.trunc(shotCount === null || shotCount === undefined ? Math.round((Number(targetSeconds) || 20) / shotSeconds) : Number(shotCount));
+  const sceneShotsMode = normalizeSceneShots(sceneShots);
+  const wantedShots = Math.min(60, Math.max(1, Math.round((Number(targetSeconds) || 20) / shotSeconds)));
+  const derivedScenes = Math.max(1, Math.round(wantedShots / (sceneShotsMode === 'auto' ? 2.5 : sceneShotsMode)));
+  const count = Math.trunc(shotCount === null || shotCount === undefined ? derivedScenes : Number(shotCount));
   if (!Number.isFinite(count) || count < 1 || count > 24) throw new Error('The script writer supports 1 to 24 scenes per run (raise seconds per shot or lower the target length).');
+  const targetShots = sceneShotsMode === 1 ? count : Math.max(count, Math.min(60, wantedShots));
   const rounds = Math.max(0, Math.min(3, Math.trunc(Number(critiqueRounds ?? 1))));
   const threshold = Math.min(10, Math.max(1, Number(criticThreshold) || 7));
   const stage = (name, percent, message, extra = {}) => onStage?.({ stage: name, percent, message, ...extra });
@@ -406,7 +514,8 @@ export async function generateScreenplay({
 
   stage('writer:plot', 4, 'Breaking the story…');
   const plotCheck = (value) => { if (!value || typeof value !== 'object' || !String(value.title || '').trim()) throw new Error('Plot JSON needs a title.'); };
-  const pl = await askWriterJson(llm, PLOT_SYSTEM, `Premise: ${premise}\nDesired genre: ${genre || 'filmmaker choice'}\nTitle hint: ${title || '(invent one)'}\nFilm length: ${count} scenes of about ${shotSeconds} seconds each.\nRespond as JSON.`, PLOT_SCHEMA, { validate: plotCheck, maxTokens: 1600, temperature: 0.7, signal });
+  const lengthNote = sceneShotsMode === 1 ? `${count} scenes of about ${shotSeconds} seconds each` : `${count} scenes that become ${targetShots} shots of about ${shotSeconds} seconds each`;
+  const pl = await askWriterJson(llm, PLOT_SYSTEM, `Premise: ${premise}\nDesired genre: ${genre || 'filmmaker choice'}\nTitle hint: ${title || '(invent one)'}\nFilm length: ${lengthNote}.\nRespond as JSON.`, PLOT_SCHEMA, { validate: plotCheck, maxTokens: 1600, temperature: 0.7, signal });
   const plot = { title: title || pl.title, genre: String(pl.genre || genre || 'drama'), logline: String(pl.logline || premise), theme: String(pl.theme || ''), tone: String(pl.tone || 'cinematic'), acts: Array.isArray(pl.acts) ? pl.acts.slice(0, 3) : [], beats: Array.isArray(pl.beats) ? pl.beats.slice(0, 12) : [] };
 
   stage('writer:cast', 12, 'Designing characters…');
@@ -434,7 +543,8 @@ export async function generateScreenplay({
     if (!value || !Array.isArray(value.scenes) || value.scenes.length !== count) throw new Error(`Outline must contain exactly ${count} scenes.`);
     for (const scene of value.scenes) if (!String(scene?.actionSummary || scene?.title || '').trim()) throw new Error('Each outline scene needs an actionSummary.');
   };
-  const outlineRaw = await askWriterJson(llm, OUTLINE_SYSTEM, `${bible}\nPremise: ${premise}\nWrite exactly ${count} scenes (${count} sequential film scenes, each about ${shotSeconds} seconds). Use only the cast and locations above or add minimal new locations consistently. Respond as JSON with {"scenes":[...]} containing exactly ${count} items.`, OUTLINE_SCHEMA, { validate: outlineValidate, retries: 2, maxTokens: 2600, temperature: 0.7, signal });
+  const coverageNote = sceneShotsMode === 1 ? '' : ` Each scene will be filmed as ${sceneShotsMode === 'auto' ? '2-3' : sceneShotsMode} shots (establishing, key action, reaction), so give each scene a strong visual setup, one clear key action and a reaction beat.`;
+  const outlineRaw = await askWriterJson(llm, OUTLINE_SYSTEM, `${bible}\nPremise: ${premise}\nWrite exactly ${count} scenes (${count} sequential film scenes, each about ${shotSeconds} seconds of screen time per shot).${coverageNote} Use only the cast and locations above or add minimal new locations consistently. Respond as JSON with {"scenes":[...]} containing exactly ${count} items.`, OUTLINE_SCHEMA, { validate: outlineValidate, retries: 2, maxTokens: 2600, temperature: 0.7, signal });
   const outlineScenes = outlineRaw.scenes.slice(0, count).map((scene, index) => ({
     id: `scene-${String(index + 1).padStart(2, '0')}`, number: index + 1,
     title: String(scene.title || `Scene ${index + 1}`).trim(),
@@ -530,12 +640,15 @@ export async function generateScreenplay({
     aspectRatio, acts: plot.acts, beats: plot.beats,
     characters: cast, locations: filmLocations, world,
     scenes, revisions, criticScores, continuityReport, fixReport,
+    shotPlan: { sceneShots: sceneShotsMode, targetShots },
     durationSeconds: scenes.reduce((sum, scene) => sum + scene.durationSeconds, 0),
     writer: { provider: llm.provider || 'local', model: llm.model || 'local' },
   };
   screenplay.scriptText = formatScreenplay(screenplay);
-  const spec = buildFilmSpecFromScreenplay(screenplay, { continuity, quality, takes, seed, aspectRatio });
-  stage('writer:done', 100, `Screenplay ready: ${scenes.length} scenes, ${screenplay.durationSeconds}s.`);
+  const spec = buildFilmSpecFromScreenplay(screenplay, { continuity, quality, takes, seed, aspectRatio, sceneShots: sceneShotsMode, targetShots });
+  screenplay.durationSeconds = spec.shots.reduce((sum, shot) => sum + shot.seconds, 0);
+  screenplay.shotPlan.shots = spec.shots.length;
+  stage('writer:done', 100, `Screenplay ready: ${scenes.length} scenes → ${spec.shots.length} shots, ${screenplay.durationSeconds}s.`);
   return { screenplay, spec };
 }
 

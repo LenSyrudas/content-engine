@@ -242,6 +242,19 @@ function normalizeNamed(items, label) {
   });
 }
 
+function normalizeDialogueLines(items) {
+  if (!Array.isArray(items)) return [];
+  return items.map((item) => {
+    if (typeof item === 'string') return { speaker: '', line: item.trim(), voice: '' };
+    if (!item || typeof item !== 'object') return null;
+    return {
+      speaker: String(item.speaker ?? '').trim(),
+      line: String(item.line ?? item.text ?? '').trim(),
+      voice: String(item.voice ?? '').trim(),
+    };
+  }).filter((item) => item && item.line).slice(0, 16);
+}
+
 export function validateFilmSpec(input, defaults = {}) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('A film specification object is required.');
   const aspectRatio = String(input.aspectRatio || defaults.aspectRatio || '16:9');
@@ -273,6 +286,8 @@ export function validateFilmSpec(input, defaults = {}) {
     if (!Number.isInteger(width) || !Number.isInteger(height) || width < 256 || height < 256 || width > 2048 || height > 2048 || width % 32 !== 0 || height % 32 !== 0) {
       throw new Error(`Shot ${id} width/height must be multiples of 32 between 256 and 2048.`);
     }
+    const dialogueLines = normalizeDialogueLines(raw.dialogueLines);
+    const dialogue = String(raw.dialogue ?? '').trim() || dialogueLines.map((line) => line.line).join(' ');
     return {
       id, mode, prompt, quality,
       seconds: clampNumber(raw.seconds ?? 5, 1, 15, 5),
@@ -282,7 +297,8 @@ export function validateFilmSpec(input, defaults = {}) {
       keyframePrompt: String(raw.firstFramePrompt ?? raw.keyframePrompt ?? '').trim(),
       lastFramePrompt,
       negativePrompt: String(raw.negativePrompt ?? '').trim(),
-      dialogue: String(raw.dialogue ?? '').trim(),
+      dialogue,
+      dialogueLines,
       sfx: String(raw.sfx ?? '').trim(),
       ambience: String(raw.ambience ?? '').trim(),
       musicMood: String(raw.musicMood ?? '').trim(),

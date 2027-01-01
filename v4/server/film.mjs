@@ -101,8 +101,14 @@ export async function runFilm({
     const spokenByShot = {};
     const narrationSegments = [];
     const lines = film.shots
-      .filter((shot) => String(shot.dialogue || '').trim())
-      .map((shot) => ({ id: shot.id, text: String(shot.dialogue).trim(), voice: film.narration?.voice || 'marin', speed: 1 }));
+      .filter((shot) => String(shot.dialogue || '').trim() || (shot.dialogueLines || []).some((line) => String(line.line || '').trim()))
+      .map((shot) => {
+        const dialogueLines = (shot.dialogueLines || []).filter((line) => String(line.line || '').trim());
+        const text = String(shot.dialogue || '').trim() || dialogueLines.map((line) => line.line.trim()).join(' ');
+        // Script scenes carry speaker voices on each line; legacy specs fall back to the film narrator voice.
+        const voice = dialogueLines.find((line) => String(line.voice || '').trim())?.voice || film.narration?.voice || 'marin';
+        return { id: shot.id, text, voice, speed: 1 };
+      });
     const previousNarration = resume && project.narration?.trackPath && existsSync(project.narration.trackPath) ? project.narration : null;
     if (opts.narration !== false && previousNarration) {
       stage('narration', 'Reusing the previously synthesized narration…');

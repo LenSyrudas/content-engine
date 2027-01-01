@@ -469,6 +469,35 @@ the bundled runtime (two-scene screenplays with a continuity fix applied). The
 critic rewrite loop and external LM Studio / llama-server adapters are covered by
 tests but not yet benchmarked live.
 
+**From script to movie (alpha.23).** A screenplay is not rendered as one flat clip
+per scene. `buildFilmSpecFromScreenplay` allocates the requested shot budget across
+the scenes (`sceneShots: 'auto' | 1 | 2 | 3`; the Films page sends `auto` by
+default) and expands each scene into coverage shots that keep the total film length
+the user asked for. With `auto`, a scene becomes up to three shots: `-est` an
+establishing wide shot of the location and cast with no dialogue; `-act` the
+scene's key action using the scene's own camera, sound and keyframe prompt; and
+`-react` a close-up reaction beat. Shots inside a scene flow from establishing to
+action (the action continues from the establishing final frame, sharing its seed
+math) and cut to the reaction; **Cuts** makes every shot a fresh keyframe and
+**Long take** keeps every shot after the first continuous. Richer scenes with more
+dialogue are given the extra coverage first, and every shot carries an explicit
+sound description, camera clause and soundtrack mood for LTX-2.5 and ACE-Step.
+
+When a scene has dialogue from more than one speaker, a three-shot scene splits
+its lines between the action and reaction shots. Each cast member gets a distinct
+Kokoro-82M voice (`cedar`, `alloy`, `nova`, ...) stored on the FilmSpec as
+`dialogueLines: [{ speaker, line, voice }]` (validated alongside the legacy
+`dialogue` string). The film pipeline passes that voice to Kokoro, so different
+characters are heard in different voices and on different shots instead of one
+narrator reading every line; captions still use the spoken text per shot. If the
+user changes quality, continuity, aspect ratio, takes, seed or the shots-per-scene
+setting after writing a script, `POST /api/v4/screenplay/spec` rebuilds the shot
+list from the saved screenplay with the new options without calling the writer
+model again. **Render film** then renders that shot list and keeps the screenplay
+on the project. The UI offers *Cinematic (2–3 shots)*, *1 shot per scene* (fastest),
+*2 shots* and *3 shots* per scene; API callers keep the one-shot default unless
+they pass `sceneShots`.
+
 Three shot-flow options are exposed. **Mixed** alternates cuts and continuous
 motion; **Long take** makes every shot after the first continuous; **Cuts** gives
 every shot a fresh keyframe. Plans can be previewed before rendering and stale

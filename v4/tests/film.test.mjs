@@ -86,7 +86,7 @@ test('runFilm produces a finished film project end-to-end (shots, score, narrati
   const spec = {
     title: 'Tiny Lighthouse Film', aspectRatio: '16:9', seed: 5,
     shots: [
-      { id: 'shot-01', mode: 'i2v', seconds: 1, width: 320, height: 256, prompt: 'Lighthouse beam sweeps through rain', keyframePrompt: 'Stormy lighthouse at dusk', dialogue: 'The light must not die.', musicMood: 'low sustained tension' },
+      { id: 'shot-01', mode: 'i2v', seconds: 1, width: 320, height: 256, prompt: 'Lighthouse beam sweeps through rain', keyframePrompt: 'Stormy lighthouse at dusk', dialogue: 'The light must not die.', dialogueLines: [{ speaker: 'Keeper', line: 'The light must not die.', voice: 'cedar' }], musicMood: 'low sustained tension' },
       { id: 'shot-02', mode: 'continuous', seconds: 1, width: 320, height: 256, prompt: 'The keeper climbs the stairs', lastFramePrompt: 'The keeper in the lantern room', musicMood: 'gentle resolving cadence' },
     ],
   };
@@ -104,6 +104,7 @@ test('runFilm produces a finished film project end-to-end (shots, score, narrati
   assert.equal(project.music.path.endsWith('score_00001_.flac'), true);
   assert.equal(synthCalls.length, 1);
   assert.equal(synthCalls[0].length, 1);
+  assert.equal(synthCalls[0][0].voice, 'cedar', 'per-character voice from screenplay dialogueLines is passed to Kokoro');
   assert.equal(project.narration.spokenByShot['shot-01'].text, 'The light must not die.');
   assert.equal(project.mix.ducking, true);
   assert.deepEqual(project.mix.sources, ['music', 'narration', 'native']);

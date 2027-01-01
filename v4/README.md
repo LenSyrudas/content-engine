@@ -292,6 +292,35 @@ Project: `a-lighthouse-keeper-opens-the-lantern-b3e3f690` under `%LOCALAPPDATA%\
   **70 v4 tests pass.** Packaged smoke confirmed the portable launch creates
   `%LOCALAPPDATA%\ContentEngineV4\v4\base-python\3.12\python.exe` before any runtime install.
 
+## Phase 4.8 status (cinematic script → film — alpha.23)
+
+- **Multi-shot screenplay coverage.** `buildFilmSpecFromScreenplay` accepts `sceneShots: 'auto' | 1 | 2 | 3`
+  (and `targetShots`); `allocateSceneShots` distributes the film's requested shot budget across scenes
+  (richer/dialogue scenes first), and each scene expands into `-est` establishing, `-act` key action
+  and `-react` reaction coverage shots within the same total length. Mixed flow uses i2v establishing
+  → continuous action → i2v reaction; cuts all i2v; long take all continuous after the first.
+  Three-shot scenes split multi-speaker dialogue between action and reaction beats.
+- **Per-character voices.** FilmSpec shots now validate `dialogueLines: [{ speaker, line, voice }]`
+  (derived `dialogue` string kept for captions/legacy). `buildFilmSpecFromScreenplay` assigns each cast
+  member a distinct Kokoro voice (`cedar`, `alloy`, `nova`, ...); `film.mjs` passes the first line's
+  voice per shot to Kokoro instead of always using `narration.voice`. Legacy planner specs fall back
+  to the narrator voice unchanged.
+- **Script → spec rebuild without re-running the writer.** New `POST /api/v4/screenplay/spec` rebuilds
+  a shot list from an existing `content-engine/v4-screenplay` (quality, continuity, aspect ratio,
+  takes, seed, sceneShots; title override). Fixed sceneShots means N shots per scene; auto keeps the
+  script's planned shot budget. The Films page adds a **Script shots per scene** selector (default
+  *Cinematic — 2–3 shots*), sends `sceneShots` to `/api/v4/screenplay`, and on Render film rebuilds
+  the spec from the screenplay when only render options changed (same brief/length); changing the
+  brief or length falls back to the deterministic planner as before. Screenplay card shows scenes ·
+  shots · duration.
+- **Tests.** New/updated tests: shot-budget allocation, establishing/action/reaction expansion, mode
+  patterns for mixed/cuts/long-take/DFR, dialogue split + voice assignment, cinematic
+  `generateScreenplay` length preservation, API `sceneShots:'auto'` + `/api/v4/screenplay/spec`
+  (auto/cuts/3-per-scene/validation), film narration voice pass-through. **73 v4 tests pass.**
+- **Not yet verified live:** a full GPU render of a multi-shot scripted film on the RX 9070 XT
+  (the pipeline pieces are identical to the verified planner path; the user can test via Write
+  script → Render film).
+
 ## Tests
 
 ```

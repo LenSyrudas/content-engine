@@ -7,9 +7,9 @@ import { runFilm } from './film.mjs';
 import { createProjectStore } from './project.mjs';
 import { createPythonDownloader } from './python-download.mjs';
 import { runKeyframeToShot, runSequence } from './scene.mjs';
-import { createWriterService } from './screenplay.mjs';
+import { buildFilmSpecFromScreenplay, createWriterService, normalizeSceneShots } from './screenplay.mjs';
 import { createWriterRuntime } from './writer-runtime.mjs';
-import { planFilm } from './story.mjs';
+import { ASPECT_RATIOS, planFilm } from './story.mjs';
 import { renderLtx25T2v, renderZImageTurbo } from './workflows.mjs';
 
 /**
@@ -324,6 +324,7 @@ export async function registerV4Routes(app, options) {
         shotCount: body.shotCount === undefined || body.shotCount === null || body.shotCount === '' ? null : Number(body.shotCount),
         aspectRatio: body.aspectRatio, continuity: body.continuity, quality: body.quality,
         takes: body.takes === undefined ? 1 : Number(body.takes), seed: body.seed === undefined ? 42 : Number(body.seed),
+        sceneShots: body.sceneShots === undefined ? 1 : body.sceneShots,
         characters: body.characters, locations: body.locations,
         critiqueRounds: body.critiqueRounds === undefined ? 1 : Number(body.critiqueRounds),
       };
@@ -338,6 +339,44 @@ export async function registerV4Routes(app, options) {
         },
       }));
       res.status(202).json({ job: publicJob(job) });
+    } catch (error) {
+      res.status(400).json({ error: error.message });
+    }
+  });
+
+  // Rebuild a shot list from an existing screenplay (quality / continuity / aspect / sceneShots
+  // changes) without calling the writer model again.
+  app.post('/api/v4/screenplay/spec', async (req, res) => {
+    try {
+      const body = req.body || {};
+      const screenplay = body.screenplay;
+      if (!screenplay || screenplay.schema !== 'content-engine/v4-screenplay' || !Array.isArray(screenplay.scenes)) {
+        return res.status(400).json({ error: 'A content-engine/v4-screenplay object is required.' });
+      }
+      const title = String(body.title || '').trim();
+      const aspectRatio = ASPECT_RATIOS?.[body.aspectRatio] ? body.aspectRatio : undefined;
+      const source = {
+        ...screenplay,
+        ...(title ? { title } : {}),
+        ...(aspectRatio ? { aspectRatio } : {}),
+      };
+      let targetShots = body.targetShots === undefined ? undefined : Number(body.targetShots);
+      const sceneShots = body.sceneShots === undefined ? undefined : body.sceneShots;
+      if (targetShots === undefined && sceneShots !== undefined) {
+        const mode = normalizeSceneShots(sceneShots);
+        // Explicit fixed counts mean "N shots per scene"; auto keeps the screenplay's planned budget.
+        if (mode !== 'auto') targetShots = screenplay.scenes.length * mode;
+      }
+      const spec = buildFilmSpecFromScreenplay(source, {
+        continuity: body.continuity || 'mixed',
+        quality: body.quality || 'standard',
+        takes: body.takes === undefined ? 1 : Number(body.takes),
+        seed: body.seed === undefined ? 42 : Number(body.seed),
+        aspectRatio: aspectRatio || screenplay.aspectRatio || '16:9',
+        sceneShots,
+        targetShots,
+      });
+      res.json({ spec });
     } catch (error) {
       res.status(400).json({ error: error.message });
     }

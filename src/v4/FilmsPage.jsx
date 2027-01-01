@@ -161,6 +161,7 @@ export default function FilmsPage({ state, projects, reloadProjects, refreshStat
   const [loudness, setLoudness] = useState('web');
   const [quality, setQuality] = useState('standard');
   const [continuity, setContinuity] = useState('mixed');
+  const [sceneShots, setSceneShots] = useState('auto');
   const [musicEnabled, setMusicEnabled] = useState(true);
   const [narrationEnabled, setNarrationEnabled] = useState(true);
 
@@ -199,9 +200,9 @@ export default function FilmsPage({ state, projects, reloadProjects, refreshStat
   const formBody = {
     brief, title: title.trim() || undefined, aspectRatio, targetSeconds: Number(targetSeconds),
     secondsPerShot: Number(secondsPerShot), seed: Number(seed), takes: Number(takes),
-    quality, continuity,
+    quality, continuity, sceneShots,
   };
-  const optionsKey = useMemo(() => JSON.stringify([brief, title, aspectRatio, targetSeconds, secondsPerShot, seed, takes, quality, continuity]), [brief, title, aspectRatio, targetSeconds, secondsPerShot, seed, takes, quality, continuity]);
+  const optionsKey = useMemo(() => JSON.stringify([brief, title, aspectRatio, targetSeconds, secondsPerShot, seed, takes, quality, continuity, sceneShots]), [brief, title, aspectRatio, targetSeconds, secondsPerShot, seed, takes, quality, continuity, sceneShots]);
   const planStale = Boolean(plan) && planKey !== optionsKey;
   const scriptRunning = Boolean(activeJobId) && job?.kind === 'screenplay';
   const rendering = Boolean(activeJobId) && !scriptRunning;
@@ -326,11 +327,24 @@ export default function FilmsPage({ state, projects, reloadProjects, refreshStat
     if (!spec || planStale) {
       setPlanning(true);
       try {
-        const planned = await postJson('/api/v4/story/plan', formBody);
-        spec = planned.spec;
-        setScreenplay(null);
-        setPlan(spec);
-        setPlanKey(optionsKey);
+        const screenplayMatchesStory = Boolean(screenplay)
+          && String(screenplay.brief || '').trim() === brief.trim()
+          && Math.round(Number(targetSeconds) / Number(secondsPerShot)) === (screenplay.shotPlan?.targetShots || screenplay.scenes?.length)
+          && (screenplay.scenes || []).every((scene) => Number(scene.durationSeconds) === Number(secondsPerShot));
+        if (screenplayMatchesStory) {
+          // Same story and length: keep the screenplay and rebuild its cinematic shot list with the
+          // new quality / continuity / aspect / scene-shots / takes / seed options.
+          const planned = await postJson('/api/v4/screenplay/spec', { screenplay, ...formBody });
+          spec = planned.spec;
+          setPlan(spec);
+          setPlanKey(optionsKey);
+        } else {
+          const planned = await postJson('/api/v4/story/plan', formBody);
+          spec = planned.spec;
+          setScreenplay(null);
+          setPlan(spec);
+          setPlanKey(optionsKey);
+        }
       } catch (error) {
         setPlanError(error.message);
         setPlanning(false);
@@ -410,7 +424,7 @@ export default function FilmsPage({ state, projects, reloadProjects, refreshStat
             <label className="field">
               <span>Brief</span>
               <textarea id="film-brief" rows={5} value={brief} onChange={(event) => setBrief(event.target.value)} placeholder="Describe the story: who, where, what happens, mood…" />
-              <small>Each sentence becomes a shot beat. Use “quoted lines” to give a character spoken dialogue (narrated by Kokoro).</small>
+              <small><strong>Write script</strong> turns the brief into a screenplay and a cinematic shot plan (each scene becomes an establishing, action and/or reaction shot with per-character Kokoro voices). <strong>Plan shots</strong> skips the writer and uses the deterministic beat planner; "quoted lines" become spoken dialogue.</small>
             </label>
             <label className="field">
               <span>Title <em>optional</em></span>
@@ -435,6 +449,15 @@ export default function FilmsPage({ state, projects, reloadProjects, refreshStat
                 <span>Seconds per shot</span>
                 <select value={secondsPerShot} onChange={(event) => setSecondsPerShot(Number(event.target.value))}>
                   {[4, 5, 6, 8, 10].map((value) => <option key={value} value={value}>{value} s</option>)}
+                </select>
+              </label>
+              <label className="field">
+                <span>Script shots per scene</span>
+                <select value={sceneShots} onChange={(event) => setSceneShots(event.target.value === 'auto' ? 'auto' : Number(event.target.value))}>
+                  <option value="auto">Cinematic — 2–3 shots (establishing, action, reaction)</option>
+                  <option value="1">1 — one shot per scene (fastest)</option>
+                  <option value="2">2 — setup + action</option>
+                  <option value="3">3 — setup + action + reaction</option>
                 </select>
               </label>
               <label className="field">
@@ -473,7 +496,7 @@ export default function FilmsPage({ state, projects, reloadProjects, refreshStat
               </label>
             </div>
             <p className="field-hint">
-              Up to 60 shots / 5 minutes per film. Standard shots take ≈7–9 min each on an RX 9070 XT; DFR high quality takes longer. Failed or interrupted films can be resumed from the project panel without re-rendering finished shots.
+              Up to 60 shots / 5 minutes per film. Cinematic script mode covers each scene with 2–3 shots (wide setup → action → close-up reaction) within your total length, and gives each cast member a different narration voice. Standard shots take ≈7–9 min each on an RX 9070 XT; DFR high quality takes longer. Failed or interrupted films can be resumed from the project panel without re-rendering finished shots.
             </p>
             <div className="toggle-row">
               <label className={`check ${!musicAvailable ? 'disabled' : ''}`} title={musicAvailable ? '' : 'Install ace-step-1.5 in Models'}>
@@ -523,7 +546,7 @@ export default function FilmsPage({ state, projects, reloadProjects, refreshStat
             <div className="card screenplay-card">
               <div className="plan-head">
                 <h2><FileText size={18} /> Screenplay</h2>
-                <span className="tag">{screenplay.scenes.length} scenes · {screenplay.durationSeconds} s</span>
+                <span className="tag">{screenplay.scenes.length} scenes · {plan?.shots?.length || screenplay.shotPlan?.shots || screenplay.scenes.length} shots · {screenplay.durationSeconds} s</span>
                 {screenplay.writer?.model ? <span className="tag">writer: {screenplay.writer.model}</span> : null}
               </div>
               <p className="screenplay-logline">{screenplay.logline}</p>

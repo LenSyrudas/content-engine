@@ -8,7 +8,7 @@ and exports a web MP4, a ProRes 422 HQ master, captions and a SHA-256 delivery m
 
 **Whitepaper:** [docs/WHITEPAPER.md](docs/WHITEPAPER.md) · [PDF](docs/Content-Engine-v4-Whitepaper.pdf) — the architecture, model choices, pipeline, verification record and honest limitations.
 
-> Status: **v4.0.0-alpha.20** (prerelease). Phases 1–2 (film pipeline) and the packaged desktop app
+> Status: **v4.0.0-alpha.23** (prerelease). Phases 1–2 (film pipeline) and the packaged desktop app
 > are verified on an AMD RX 9070 XT (ROCm 7.2.1, Windows 11); alpha.15 added the official LTX-2.5 DFR
 > high-quality pipeline (optional 48 fps temporal upscale) and resumable long-form rendering;
 > alpha.16 adds the **offline kit** (all models + runtime wheelhouse + engine source in one portable
@@ -20,17 +20,20 @@ and exports a web MP4, a ProRes 422 HQ master, captions and a SHA-256 delivery m
 > writer needs no Ollama or LM Studio; alpha.22 fixes the portable build's engine-runtime install
 > when the `%TEMP%` extraction copy of the bundled Python is removed while the app is open (the
 > interpreter is now cached in `%LOCALAPPDATA%\ContentEngineV4\v4\base-python\3.12` at startup,
-> with a fallback in the installer). Desktop smoke tests also pass on the build machine. The
-> previous stable v3.9.13 release remains on GitHub Releases.
+> with a fallback in the installer); alpha.23 turns written screenplays into **cinematic multi-shot
+> films** (establishing → action → reaction coverage per scene, dialogue split across shots,
+> per-character Kokoro voices, and shot-list rebuilds without re-running the writer). Desktop smoke
+> tests also pass on the build machine. The previous stable v3.9.13 release remains on GitHub
+> Releases.
 
 ## Download & run (packaged app)
 
 Prebuilt Windows artifacts are attached to the latest v4 prerelease on
 [GitHub Releases](https://github.com/LenSyrudas/content-engine/releases):
 
-- **`ContentEngine-4.0.0-alpha.22.exe`** — portable app. Double-click; no install step.
-- **`ContentEngine-Setup-4.0.0-alpha.22.exe`** — NSIS installer (Start Menu / Desktop shortcut).
-- `SHA256SUMS-v4.0.0-alpha.22.txt` — checksums for both artifacts.
+- **`ContentEngine-4.0.0-alpha.23.exe`** — portable app. Double-click; no install step.
+- **`ContentEngine-Setup-4.0.0-alpha.23.exe`** — NSIS installer (Start Menu / Desktop shortcut).
+- `SHA256SUMS-v4.0.0-alpha.23.txt` — checksums for both artifacts.
 
 The app is unsigned (`Unknown Publisher` warning → More info → Run anyway). Both packages bundle
 the UI, the v4 local API, the hidden engine launcher and the bundled Python 3.12 base runtime
@@ -54,9 +57,11 @@ the UI, the v4 local API, the hidden engine launcher and the bundled Python 3.12
      llama.cpp b13863 Vulkan server (MIT). Runs on AMD or NVIDIA via Vulkan (CPU fallback); after
      install the **Write script** button works on its own — no Ollama or LM Studio needed
 
-Then open **Films**, write a brief, **Plan shots**, review the shot list and **Render film**. A 20 s
-four-shot film takes roughly 30–35 minutes on an RX 9070 XT in Standard quality (about 8 min per 5 s
-1280×704 shot).
+Then open **Films**, write a brief and either **Plan shots** (fast deterministic beat planner) or
+**Write script** (local LLM writes a screenplay and a cinematic shot list), review the plan and
+**Render film**. A 20 s four-shot film takes roughly 30–35 minutes on an RX 9070 XT in Standard
+quality (about 8 min per 5 s 1280×704 shot); a 60 s twelve-shot scripted film is about 90 minutes and
+can be resumed if interrupted.
 
 ### Local script writer — a proper screenplay, written on your machine
 
@@ -66,10 +71,23 @@ The multi-agent pipeline in `v4/server/screenplay.mjs` was adapted from the Nove
 it breaks the story, designs the cast, builds the world/locations, outlines scenes, writes each
 scene as a shootable beat (action, dialogue, camera, ambience/SFX/music, keyframe prompt), sends every
 scene through a script critic that rewrites weak scenes, checks and fixes continuity, then formats
-the screenplay and converts it into a validated FilmSpec (one scene = one shot). The result appears
-as a readable screenplay with per-scene critic scores, and **Render film** saves it with the project.
-The writer handles up to 24 scenes per run (e.g. 120 s at 5 s per shot); for longer films render in
-parts or use **Plan shots** (up to 60 shots).
+the screenplay and converts it into a validated FilmSpec. The result appears as a readable
+screenplay with per-scene critic scores, and **Render film** saves it with the project.
+
+**Cinematic script → film (alpha.23).** In the Films page, **Script shots per scene** defaults to
+*Cinematic — 2–3 shots*: each screenplay scene is broken into coverage shots that fit your total
+film length (for example 20 s at 5 s/shot = 4 shots over 2 scenes; 60 s = 12 shots over ~5 scenes):
+- `-est` **establishing** — wide setup of the location and cast (no dialogue; starts a new scene)
+- `-act` **action** — the scene's key action and dialogue, continuing from the establishing frame
+- `-react` **reaction** — close-up reaction beat; when a scene has dialogue from two speakers, the
+  lines are split across the action and reaction shots so each speaker is heard in their own voice
+Pick **1 — one shot per scene** for the fastest render, or fixed **2** / **3** shots per scene.
+Each cast member gets a distinct Kokoro voice (cedar, alloy, nova, …) carried on the FilmSpec's
+`dialogueLines`; dialogue is captioned as before. Changing Clip quality, Shot flow, Aspect ratio,
+Takes, Seed or Script shots per scene keeps the screenplay and rebuilds the shot list without
+re-running the writer (`POST /api/v4/screenplay/spec`). The writer handles up to 24 scenes / 60
+shots (e.g. 120 s at 5 s per shot); for longer films render in parts or use **Plan shots** (up to 60
+shots / 5 minutes).
 
 - **Bundled writer (recommended):** after installing the `writer-qwen3-8b` pack, Content Engine
   launches its own llama.cpp server from the model store on an ephemeral `127.0.0.1` port when you
@@ -85,8 +103,10 @@ parts or use **Plan shots** (up to 60 shots).
   — non-loopback URLs are refused before any request is sent, and the bundled server binds only to
   `127.0.0.1`. Nothing leaves your PC.
 - **No writer model at all?** Use **Plan shots** — the deterministic planner still works offline.
-- **API:** `GET /api/v4/writer/status`, `POST /api/v4/screenplay` (returns a screenplay + FilmSpec),
-  then `POST /api/v4/film` with `{ spec, screenplay }` to render and keep the script on the project.
+- **API:** `GET /api/v4/writer/status`, `POST /api/v4/screenplay` (returns a screenplay + FilmSpec;
+  optional `sceneShots: 'auto' | 1 | 2 | 3`, default 1 for API callers), `POST /api/v4/screenplay/spec`
+  (rebuild the shot list from an existing screenplay with new options), then `POST /api/v4/film` with
+  `{ spec, screenplay }` to render and keep the script on the project.
 - **Status:** verified live with the bundled `writer-qwen3-8b` pack (llama.cpp Vulkan + Qwen3-8B on
   the build machine's NVIDIA GPU): a 2-scene screenplay including a continuity fix in ~30 s, and
   with local Ollama `qwen3:8b`. Covered by unit tests against a mock writer, fake local endpoints and
@@ -126,7 +146,7 @@ rather than dropped.
 On the machine that already has the models/runtime installed (extract the source zip to get the script):
 
 ```powershell
-node v4\scripts\export-offline.mjs --out "E:\ContentEngineOffline" --packs all --exe "C:\path\to\ContentEngine-4.0.0-alpha.22.exe"
+node v4\scripts\export-offline.mjs --out "E:\ContentEngineOffline" --packs all --exe "C:\path\to\ContentEngine-4.0.0-alpha.23.exe"
 ```
 
 With every optional pack installed this produces one ready-to-copy folder (~71 GB, needs `E:` free
@@ -236,7 +256,7 @@ python scripts\render_whitepaper.py   # regenerate docs\Content-Engine-v4-Whitep
 Packaged smoke test against the built artifacts:
 
 ```powershell
-node tests\desktop_smoke.mjs "release\ContentEngine-4.0.0-alpha.22.exe"
+node tests\desktop_smoke.mjs "release\ContentEngine-4.0.0-alpha.23.exe"
 node tests\desktop_smoke.mjs "release\build-4.0.0-alpha.19-<pid>\win-unpacked\Content Engine.exe"
 ```
 

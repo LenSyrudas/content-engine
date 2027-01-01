@@ -173,6 +173,24 @@ test('v4 API exposes model store, licence/install jobs, runtime install and gene
   assert.equal(scriptDone.result.spec.shots.length, 2);
   assert.equal(scriptDone.result.screenplay.title, 'Lantern API');
   assert.ok(writerStages.includes('writer:write'));
+  const cinematicJob = await postJson('/api/v4/screenplay', { brief: 'A keeper protects his light.', title: 'Lantern Auto', shotCount: 2, targetSeconds: 20, secondsPerShot: 5, sceneShots: 'auto', critiqueRounds: 0 });
+  assert.equal(cinematicJob.status, 202);
+  const cinematicDone = await waitJob(cinematicJob.body.job.id);
+  assert.equal(cinematicDone.status, 'done', JSON.stringify(cinematicDone));
+  assert.equal(cinematicDone.result.screenplay.shotPlan.sceneShots, 'auto');
+  assert.equal(cinematicDone.result.spec.shots.length, 4);
+  assert.deepEqual(cinematicDone.result.spec.shots.map((shot) => shot.id), ['scene-01-est', 'scene-01-act', 'scene-02-est', 'scene-02-act']);
+  const rebuilt = await postJson('/api/v4/screenplay/spec', { screenplay: cinematicDone.result.screenplay, continuity: 'cuts', aspectRatio: '9:16', sceneShots: 'auto' });
+  assert.equal(rebuilt.status, 200);
+  assert.equal(rebuilt.body.spec.shots.length, 4);
+  assert.equal(rebuilt.body.spec.shots.every((shot) => shot.mode === 'i2v'), true);
+  assert.deepEqual([rebuilt.body.spec.shots[0].width, rebuilt.body.spec.shots[0].height], [704, 1280]);
+  assert.equal(rebuilt.body.spec.shots[1].dialogueLines[0].speaker, 'Keeper');
+  const rebuiltThree = await postJson('/api/v4/screenplay/spec', { screenplay: cinematicDone.result.screenplay, continuity: 'mixed', sceneShots: 3 });
+  assert.equal(rebuiltThree.status, 200);
+  assert.equal(rebuiltThree.body.spec.shots.length, 6, '3 shots per scene covers both scenes with establishing, action and reaction');
+  assert.equal(rebuiltThree.body.spec.shots.filter((shot) => shot.id.endsWith('-react')).length, 2);
+  assert.equal((await postJson('/api/v4/screenplay/spec', {})).status, 400);
 
   const dfrPlan = await postJson('/api/v4/story/plan', { brief: 'A keeper opens the door. He steps into the rain.', targetSeconds: 8, secondsPerShot: 4, continuity: 'continuous', quality: 'dfr48' });
   assert.equal(dfrPlan.status, 200);

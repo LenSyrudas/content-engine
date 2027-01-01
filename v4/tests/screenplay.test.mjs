@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  buildFilmSpecFromScreenplay, createMockWriterLLM, createOllamaLLM, createOpenAICompatibleLLM,
-  createWriterService, detectWriterLLM, formatScreenplay, generateScreenplay, isLoopbackUrl, parseWriterJson, stripHarmony,
+  allocateSceneShots, buildFilmSpecFromScreenplay, createMockWriterLLM, createOllamaLLM, createOpenAICompatibleLLM,
+  createWriterService, detectWriterLLM, formatScreenplay, generateScreenplay, isLoopbackUrl, normalizeSceneShots,
+  parseWriterJson, stripHarmony,
 } from '../server/screenplay.mjs';
 
 test('screenplay writer enforces loopback-only writer endpoints', async () => {
@@ -161,4 +162,96 @@ test('FilmSpec conversion honours continuity modes and quality settings', () => 
   assert.equal(standard.shots[1].keyframePrompt, 'custom frame');
   assert.match(standard.shots[0].prompt, /Hello\?/);
   assert.match(standard.shots[0].prompt, /Camera: wide/);
+  assert.equal(standard.shots[0].dialogueLines[0].speaker, 'A');
+  assert.equal(standard.shots[0].dialogueLines[0].voice.length > 0, true);
+});
+
+test('scene shot budgets expand a screenplay into cinematic coverage', () => {
+  assert.equal(normalizeSceneShots('auto'), 'auto');
+  assert.equal(normalizeSceneShots(3), 3);
+  assert.equal(normalizeSceneShots('2'), 2);
+  assert.equal(normalizeSceneShots('nonsense'), 1);
+  const scenes = [
+    { dialogue: [{ line: 'a' }, { line: 'b' }, { line: 'c' }], action: 'x'.repeat(40), characters: ['A'] },
+    { dialogue: [], action: 'short', characters: [] },
+  ];
+  assert.deepEqual(allocateSceneShots(scenes, 1, 10), [1, 1]);
+  assert.deepEqual(allocateSceneShots(scenes, 'auto', 5), [3, 2]);
+  assert.deepEqual(allocateSceneShots(scenes, 'auto', 60), [3, 3]);
+  assert.deepEqual(allocateSceneShots(scenes, 2, 10), [2, 2]);
+  assert.deepEqual(allocateSceneShots([], 'auto', 5), []);
+});
+
+test('cinematic screenplay expansion creates establishing / action / reaction shots with character voices', () => {
+  const screenplay = {
+    title: 'Two Voices', genre: 'drama', style: 'Noir film, rain, 35mm', aspectRatio: '16:9',
+    characters: [
+      { name: 'A', description: 'detective', visual: 'trench coat' },
+      { name: 'B', description: 'witness', visual: 'red scarf' },
+    ],
+    locations: [{ name: 'Dock', description: 'foggy pier', look: 'sodium lamps' }],
+    scenes: [
+      {
+        id: 'scene-01', title: 'Confrontation', intExt: 'EXT', location: 'Dock', timeOfDay: 'NIGHT', characters: ['A', 'B'],
+        purpose: 'A confronts B', action: 'A grabs B by the coat as the fog rolls in.', actionSummary: 'A confronts B',
+        dialogue: [{ speaker: 'A', line: 'Where is the case?' }, { speaker: 'B', line: 'You will never find it.' }],
+        camera: 'handheld', sound: { ambience: 'fog horn', sfx: 'gulls', music: 'tense strings' }, keyframePrompt: 'action frame', lastFramePrompt: '',
+      },
+      {
+        id: 'scene-02', title: 'Escape', intExt: 'EXT', location: 'Dock', timeOfDay: 'NIGHT', characters: ['B'],
+        purpose: 'B vanishes', action: 'B slips into the fog.', actionSummary: 'B escapes',
+        dialogue: [{ speaker: 'B', line: 'Goodbye, detective.' }],
+        camera: 'tracking', sound: { ambience: 'fog horn', sfx: 'splash', music: 'low pulse' }, keyframePrompt: '', lastFramePrompt: '',
+      },
+    ],
+  };
+  const auto = buildFilmSpecFromScreenplay(screenplay, { sceneShots: 'auto', targetShots: 5 });
+  assert.equal(auto.shots.length, 5);
+  assert.deepEqual(auto.shots.map((shot) => shot.id), ['scene-01-est', 'scene-01-act', 'scene-01-react', 'scene-02-est', 'scene-02-act']);
+  assert.deepEqual(auto.shots.map((shot) => shot.mode), ['i2v', 'continuous', 'i2v', 'i2v', 'continuous']);
+  assert.equal(auto.shots[0].dialogue, '');
+  assert.equal(auto.shots[0].prompt.includes('Wide establishing shot of Dock in the night'), true);
+  assert.equal(auto.shots[0].prompt.includes('A and B in frame'), true);
+  assert.equal(auto.shots[0].keyframePrompt.includes('Wide establishing shot of Dock'), true);
+  assert.equal(auto.shots[1].dialogue, 'Where is the case?');
+  assert.deepEqual(auto.shots[1].dialogueLines, [{ speaker: 'A', line: 'Where is the case?', voice: 'cedar' }]);
+  assert.equal(auto.shots[1].prompt.includes('A grabs B by the coat as the fog rolls in.'), true);
+  assert.equal(auto.shots[1].prompt.includes('Camera: handheld'), true);
+  assert.equal(auto.shots[1].keyframePrompt, 'action frame');
+  assert.equal(auto.shots[2].dialogue, 'You will never find it.');
+  assert.deepEqual(auto.shots[2].dialogueLines, [{ speaker: 'B', line: 'You will never find it.', voice: 'alloy' }]);
+  assert.equal(auto.shots[2].prompt.includes('Close-up reaction on B'), true);
+  assert.equal(auto.shots[2].prompt.includes('Camera: close-up on B'), true);
+  assert.equal(auto.shots[2].keyframePrompt.includes('Close-up reaction on B'), true);
+  assert.equal(auto.shots[3].dialogue, '');
+  assert.equal(auto.shots[4].dialogue, 'Goodbye, detective.');
+  assert.deepEqual(auto.shots[4].dialogueLines, [{ speaker: 'B', line: 'Goodbye, detective.', voice: 'alloy' }]);
+  assert.equal(auto.targetSeconds, 25);
+
+  const cuts = buildFilmSpecFromScreenplay(screenplay, { sceneShots: 'auto', targetShots: 5, continuity: 'cuts' });
+  assert.deepEqual(cuts.shots.map((shot) => shot.mode), ['i2v', 'i2v', 'i2v', 'i2v', 'i2v']);
+  const longTake = buildFilmSpecFromScreenplay(screenplay, { sceneShots: 'auto', targetShots: 5, continuity: 'continuous' });
+  assert.deepEqual(longTake.shots.map((shot) => shot.mode), ['i2v', 'continuous', 'continuous', 'continuous', 'continuous']);
+  const dfr = buildFilmSpecFromScreenplay(screenplay, { sceneShots: 3, targetShots: 6, quality: 'dfr48' });
+  assert.equal(dfr.fps, 48);
+  assert.equal(dfr.shots.length, 6);
+  assert.equal(dfr.shots.every((shot) => shot.quality === 'dfr48'), true);
+  assert.equal(dfr.shots.filter((shot) => shot.mode === 'continuous').every((shot) => shot.lastFramePrompt === ''), true);
+});
+
+test('generateScreenplay with cinematic scene coverage keeps the requested film length', async () => {
+  const result = await generateScreenplay({
+    brief: 'A lighthouse keeper protects his light during a storm.', title: 'Storm Light', targetSeconds: 20, secondsPerShot: 5,
+    sceneShots: 'auto', llm: createMockWriterLLM(), critiqueRounds: 0,
+  });
+  assert.equal(result.screenplay.scenes.length, 2, 'two scenes cover a 20 s / 4-shot film at 2.5 shots per scene');
+  assert.equal(result.spec.shots.length, 4);
+  assert.deepEqual(result.spec.shots.map((shot) => shot.id), ['scene-01-est', 'scene-01-act', 'scene-02-est', 'scene-02-act']);
+  assert.deepEqual(result.spec.shots.map((shot) => shot.mode), ['i2v', 'continuous', 'i2v', 'continuous']);
+  assert.equal(result.spec.shots.reduce((sum, shot) => sum + shot.seconds, 0), 20);
+  assert.equal(result.screenplay.durationSeconds, 20);
+  assert.deepEqual(result.screenplay.shotPlan, { sceneShots: 'auto', targetShots: 4, shots: 4 });
+  assert.equal(result.spec.shots[1].dialogue, 'The light must not die.');
+  assert.equal(result.spec.shots[1].dialogueLines[0].speaker, 'Keeper');
+  assert.equal(result.spec.shots[1].dialogueLines[0].voice, 'cedar');
 });
