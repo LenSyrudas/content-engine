@@ -244,8 +244,16 @@ export function createEngineRuntime({
   }
 
   async function install({ onProgress, signal, force = false } = {}) {
-    const basePython = resolvePythonPath(python);
-    if (!existsSync(basePython)) throw new Error(`Bundled Python runtime not found at ${basePython}.`);
+    let basePython = resolvePythonPath(python);
+    if (!existsSync(basePython)) {
+      // The desktop app caches a private copy of the bundled interpreter here at startup so the
+      // portable build's %TEMP% extraction folder can disappear without breaking a runtime install.
+      const persisted = path.join(v4Root, 'base-python', '3.12', 'python.exe');
+      if (existsSync(persisted)) basePython = persisted;
+    }
+    if (!existsSync(basePython)) {
+      throw new Error(`Bundled Python runtime not found at ${basePython}. In the portable app the bundled runtime is extracted to %TEMP%; restart Content Engine so it is extracted again, keep the app open while installing, and check that antivirus did not quarantine resources\\engine\\runtime\\python\\python.exe.`);
+    }
     await mkdir(engineRoot, { recursive: true });
     await mkdir(cacheDir, { recursive: true });
     let marker = (await readMarker(markerPath)) || {};

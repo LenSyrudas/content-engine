@@ -276,6 +276,22 @@ Project: `a-lighthouse-keeper-opens-the-lantern-b3e3f690` under `%LOCALAPPDATA%\
   60 s mid-generation) led to removing the idle timer from `ensureStarted`; it is now armed only
   after a generation finishes, and a unit test covers it. AMD RX 9070 XT live run still pending.
 
+## Phase 4.7 status (portable runtime-install fix — alpha.22)
+
+- **Symptom:** in the portable build, clicking **Install engine runtime** could fail with
+  `Bundled Python runtime not found at C:\Users\...\Temp\<portable>\resources\engine\runtime\python\python.exe`
+  when that `%TEMP%` extraction copy was removed while the app was open (temp cleaner, antivirus,
+  or another portable launch using the shared extraction folder).
+- **Fix:** `desktop/main.cjs` copies the bundled Python 3.12 once into
+  `%LOCALAPPDATA%\ContentEngineV4\v4\base-python\3.12` before starting the API server (atomic
+  staging + rename, skipped if already cached) and passes that persistent path to the server.
+  `v4/server/engine-runtime.mjs` also falls back to the same cache if the configured path has
+  vanished, and its error now explains the restart/antivirus checks.
+- **Tests:** new `engine-runtime.test.mjs` case simulates a vanished portable temp path and verifies
+  the install succeeds from `v4/base-python/3.12`, plus the clearer error when no copy exists.
+  **70 v4 tests pass.** Packaged smoke confirmed the portable launch creates
+  `%LOCALAPPDATA%\ContentEngineV4\v4\base-python\3.12\python.exe` before any runtime install.
+
 ## Tests
 
 ```

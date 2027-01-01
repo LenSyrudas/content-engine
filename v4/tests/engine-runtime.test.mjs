@@ -214,3 +214,38 @@ test('NVIDIA CUDA backend profile is auto-detected and installs cu128 wheels', a
   const envPython = path.join(temporary, 'v4', 'engine', 'cuda-cu128', 'python.exe');
   assert.equal(await readFile(envPython, 'utf8'), 'fake-python');
 });
+
+test('runtime install falls back to the persistent bundled-Python cache when the portable temp copy vanished', async (t) => {
+  const temporary = await mkdtemp(path.join(root, 'diagnostics', 'v4-runtime-cache-'));
+  t.after(() => rm(temporary, { recursive: true, force: true }));
+  const persistedDir = path.join(temporary, 'v4', 'base-python', '3.12');
+  await mkdir(persistedDir, { recursive: true });
+  await writeFile(path.join(persistedDir, 'python.exe'), 'cached-python');
+  await writeFile(path.join(persistedDir, 'python312._pth'), 'python312.zip\n');
+  const manifest = await loadV4Manifest();
+  const runImpl = async (_command, args) => {
+    if (args[0] === '-m' && args[1] === 'pip' && args[2] === '--version') return { code: 0, stdout: 'pip 25.0', stderr: '' };
+    if (args[0] === '-m' && args[1] === 'pip' && args[2] === 'install') return { code: 0, stdout: 'installed', stderr: '' };
+    if (args[0] === '-m' && args[1] === 'zipfile') {
+      const inner = path.join(args[args.length - 1], 'ComfyUI-0.48.2');
+      await mkdir(inner, { recursive: true });
+      await writeFile(path.join(inner, 'main.py'), '# fake engine\n');
+      await writeFile(path.join(inner, 'comfyui_version.py'), '__version__ = "0.48.2"\n');
+      return { code: 0, stdout: '', stderr: '' };
+    }
+    if (args[0] === '-c') return { code: 0, stdout: '2.9.1+rocm7.2.1 True AMD Radeon RX 9070 XT\n', stderr: '' };
+    throw new Error(`Unexpected command: ${args.join(' ')}`);
+  };
+  const fetchImpl = async (url) => {
+    if (url.includes('codeload.github.com')) return new Response(Buffer.from('PK fake zip bytes'), { status: 200, headers: { 'content-length': '17' } });
+    return new Response('not found', { status: 404 });
+  };
+  const vanished = path.join(temporary, 'Temp', 'vanished-extraction', 'resources', 'engine', 'runtime', 'python', 'python.exe');
+  const runtime = createEngineRuntime({ dataRoot: temporary, manifest, python: vanished, fetchImpl, runImpl, backend: 'rocm' });
+  const installed = await runtime.install();
+  assert.equal(installed.installed, true);
+  assert.equal(await readFile(path.join(temporary, 'v4', 'engine', 'rocm-7.2.1', 'python.exe'), 'utf8'), 'cached-python');
+
+  const missing = createEngineRuntime({ dataRoot: path.join(temporary, 'empty'), manifest, python: vanished, fetchImpl, runImpl, backend: 'rocm' });
+  await assert.rejects(() => missing.install(), /Bundled Python runtime not found.*restart Content Engine/s);
+});

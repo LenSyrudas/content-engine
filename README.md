@@ -17,7 +17,10 @@ and exports a web MP4, a ProRes 422 HQ master, captions and a SHA-256 delivery m
 > ROCm in the same single app (auto-detected at startup); alpha.19 makes one offline kit carry
 > wheelhouses for both GPU vendors; alpha.20 embeds a **multi-agent local script writer**;
 > alpha.21 adds a **bundled script-writer model pack** (Qwen3-8B + llama.cpp Vulkan runtime) so the
-> writer needs no Ollama or LM Studio. Desktop smoke tests also pass on the build machine. The
+> writer needs no Ollama or LM Studio; alpha.22 fixes the portable build's engine-runtime install
+> when the `%TEMP%` extraction copy of the bundled Python is removed while the app is open (the
+> interpreter is now cached in `%LOCALAPPDATA%\ContentEngineV4\v4\base-python\3.12` at startup,
+> with a fallback in the installer). Desktop smoke tests also pass on the build machine. The
 > previous stable v3.9.13 release remains on GitHub Releases.
 
 ## Download & run (packaged app)
@@ -25,9 +28,9 @@ and exports a web MP4, a ProRes 422 HQ master, captions and a SHA-256 delivery m
 Prebuilt Windows artifacts are attached to the latest v4 prerelease on
 [GitHub Releases](https://github.com/LenSyrudas/content-engine/releases):
 
-- **`ContentEngine-4.0.0-alpha.21.exe`** — portable app. Double-click; no install step.
-- **`ContentEngine-Setup-4.0.0-alpha.21.exe`** — NSIS installer (Start Menu / Desktop shortcut).
-- `SHA256SUMS-v4.0.0-alpha.21.txt` — checksums for both artifacts.
+- **`ContentEngine-4.0.0-alpha.22.exe`** — portable app. Double-click; no install step.
+- **`ContentEngine-Setup-4.0.0-alpha.22.exe`** — NSIS installer (Start Menu / Desktop shortcut).
+- `SHA256SUMS-v4.0.0-alpha.22.txt` — checksums for both artifacts.
 
 The app is unsigned (`Unknown Publisher` warning → More info → Run anyway). Both packages bundle
 the UI, the v4 local API, the hidden engine launcher and the bundled Python 3.12 base runtime
@@ -123,7 +126,7 @@ rather than dropped.
 On the machine that already has the models/runtime installed (extract the source zip to get the script):
 
 ```powershell
-node v4\scripts\export-offline.mjs --out "E:\ContentEngineOffline" --packs all --exe "C:\path\to\ContentEngine-4.0.0-alpha.21.exe"
+node v4\scripts\export-offline.mjs --out "E:\ContentEngineOffline" --packs all --exe "C:\path\to\ContentEngine-4.0.0-alpha.22.exe"
 ```
 
 With every optional pack installed this produces one ready-to-copy folder (~71 GB, needs `E:` free
@@ -233,7 +236,7 @@ python scripts\render_whitepaper.py   # regenerate docs\Content-Engine-v4-Whitep
 Packaged smoke test against the built artifacts:
 
 ```powershell
-node tests\desktop_smoke.mjs "release\ContentEngine-4.0.0-alpha.21.exe"
+node tests\desktop_smoke.mjs "release\ContentEngine-4.0.0-alpha.22.exe"
 node tests\desktop_smoke.mjs "release\build-4.0.0-alpha.19-<pid>\win-unpacked\Content Engine.exe"
 ```
 

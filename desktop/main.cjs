@@ -2,6 +2,7 @@ const { app, BrowserWindow, dialog, session, shell } = require('electron');
 const { spawn, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const net = require('node:net');
+const os = require('node:os');
 const path = require('node:path');
 
 app.setName('Content Engine');
@@ -19,13 +20,40 @@ if (process.env.CONTENT_ENGINE_DESKTOP_DATA_DIR) {
 }
 
 // Base Python 3.12 (AMD64) copied into the isolated v4 engine runtime on first install. The
-// packaged app bundles it under resources/engine/runtime/python; a missing base interpreter only
-// affects a fresh runtime install (an already-installed runtime in %LOCALAPPDATA% still works).
+// packaged app bundles it under resources/engine/runtime/python. Portable builds extract the app
+// into %TEMP%; keep a private copy in the app data folder so a temp cleaner, antivirus or a second
+// portable launch cannot remove the interpreter between app start and clicking "Install engine
+// runtime". The copy is made once, before the API server starts.
+function v4DataRoot() {
+  return process.env.CONTENT_ENGINE_V4_DATA_DIR
+    ? path.resolve(process.env.CONTENT_ENGINE_V4_DATA_DIR)
+    : path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'ContentEngineV4');
+}
+
+function ensureCachedBasePython(bundled, cached) {
+  if (!app.isPackaged || !fs.existsSync(bundled) || fs.existsSync(cached)) return;
+  const cacheDir = path.dirname(cached);
+  const staging = `${cacheDir}.${process.pid}.tmp`;
+  try {
+    fs.mkdirSync(path.dirname(cacheDir), { recursive: true });
+    fs.rmSync(staging, { recursive: true, force: true });
+    fs.cpSync(path.dirname(bundled), staging, { recursive: true });
+    fs.rmSync(cacheDir, { recursive: true, force: true });
+    fs.renameSync(staging, cacheDir);
+  } catch {
+    try { fs.rmSync(staging, { recursive: true, force: true }); } catch { /* ignore */ }
+    // Fall back to the bundled or system Python below; the install error explains what to check.
+  }
+}
+
 function findBasePython() {
   const engineRoot = app.isPackaged ? path.join(process.resourcesPath, 'engine') : path.resolve(__dirname, '..');
   const bundled = path.join(engineRoot, 'runtime', 'python', 'python.exe');
+  const cached = path.join(v4DataRoot(), 'v4', 'base-python', '3.12', 'python.exe');
+  ensureCachedBasePython(bundled, cached);
   const candidates = [
     process.env.CONTENT_ENGINE_PYTHON ? { command: process.env.CONTENT_ENGINE_PYTHON, args: [] } : null,
+    fs.existsSync(cached) ? { command: cached, args: [] } : null,
     fs.existsSync(bundled) ? { command: bundled, args: [] } : null,
     { command: 'python', args: [] },
     { command: 'py', args: ['-3.12'] },

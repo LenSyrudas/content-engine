@@ -871,7 +871,13 @@ ROCm without breaking `offload-arch.exe`, and shares models with the command-lin
 tools. The desktop shell no longer carries the v3 preload bridge, folder picker or
 local-service UI; it handles the window, downloads, external links and the v4
 smoke test. If no Python 3.12 base is found, the app still starts; installing a
-fresh runtime is the only action that requires the bundled base.
+fresh runtime is the only action that requires the bundled base. Because the
+portable build extracts the app into `%TEMP%`, the desktop shell copies the bundled
+interpreter once into `%LOCALAPPDATA%\ContentEngineV4\v4\base-python\3.12` before
+starting the API server, and the runtime installer falls back to that persistent
+copy if the original path has vanished (temp cleaner, antivirus or a second
+portable launch). A runtime install therefore does not depend on the `%TEMP%`
+extraction staying intact while the app is open (alpha.22).
 
 Releases follow a prerelease train (`v4.0.0-alpha.N`), each with a source
 archive, a portable exe, an NSIS installer and a SHA-256 list. The v3 line
