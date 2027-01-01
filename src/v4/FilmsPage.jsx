@@ -254,8 +254,15 @@ export default function FilmsPage({ state, projects, reloadProjects, refreshStat
             }
             refreshState();
           } else {
-            setFilmError(next.error || (next.kind === 'screenplay' ? 'Script writing failed.' : 'Film rendering failed.'));
+            const base = next.error || (next.kind === 'screenplay' ? 'Script writing failed.' : 'Film rendering failed.');
+            setFilmError(next.kind === 'screenplay' ? base : `${base} Open the failed project below and click Resume render to retry from the last finished shot.`);
             refreshState();
+            if (next.kind !== 'screenplay') {
+              try {
+                const list = await reloadProjects();
+                if (Array.isArray(list) && list.length) setSelectedProjectId(list[0].id);
+              } catch { /* keep the error banner even if the project list refresh fails */ }
+            }
           }
         }
       } catch (error) {

@@ -4,9 +4,27 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { outputFilesFromRecord, runKeyframeToShot, runSequence, runShot } from '../server/scene.mjs';
+import { outputFilesFromRecord, runKeyframeToShot, runSequence, runShot, shotTimeoutMs } from '../server/scene.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+
+test('shot timeouts scale with clip length and quality and can be overridden', () => {
+  assert.equal(shotTimeoutMs({ seconds: 5 }, {}), 45 * 60 * 1000);
+  assert.equal(shotTimeoutMs({ seconds: 10 }, {}), 60 * 60 * 1000);
+  assert.equal(shotTimeoutMs({ seconds: 15 }, {}), 75 * 60 * 1000);
+  assert.equal(shotTimeoutMs({ seconds: 5, quality: 'dfr' }, {}), 90 * 60 * 1000);
+  assert.equal(shotTimeoutMs({ seconds: 5, quality: 'dfr48' }, {}), 120 * 60 * 1000);
+  assert.equal(shotTimeoutMs({ seconds: 5 }, { CONTENT_ENGINE_SHOT_TIMEOUT_MINUTES: '150' }), 150 * 60 * 1000);
+  assert.equal(shotTimeoutMs({ seconds: 5, timeoutMs: 1234 }, { CONTENT_ENGINE_SHOT_TIMEOUT_MINUTES: '150' }), 1234);
+});
+
+test('runSequence errors name the failing shot, mode and quality', async () => {
+  const store = { packInstalled: async () => true };
+  await assert.rejects(
+    runSequence({ supervisor: {}, store, shots: [{ id: 'scene-01-est', mode: 'flf2v', prompt: 'x' }] }),
+    /Shot 1\/1 "scene-01-est" \(flf2v\) failed: .*requires lastFramePrompt/,
+  );
+});
 
 test('outputFilesFromRecord extracts engine outputs from history records', () => {
   const files = outputFilesFromRecord({ outputs: { '10': { images: [{ filename: 'a.png', subfolder: 'v4', type: 'output' }] }, '32': { images: [{ filename: 'b.mp4', subfolder: '', type: 'output' }], animated: true } } });

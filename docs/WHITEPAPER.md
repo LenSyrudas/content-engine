@@ -545,6 +545,20 @@ on the project and inherited on resume. This is what makes long-form practical:
 the planner supports up to 60 shots and five minutes per film, and a failure at
 shot nineteen no longer discards shots one through eighteen.
 
+**Timeouts and recovery (alpha.24).** Each shot submission has a timeout scaled to
+its workload: Standard quality gets 45, 60 or 75 minutes for 5, 10 or 15 second
+clips; DFR gets 90–150 minutes and DFR+48 gets 120–180 minutes, because those
+multi-stage graphs are substantially heavier; `CONTENT_ENGINE_SHOT_TIMEOUT_MINUTES`
+overrides the value. When the timeout or a cancel fires, the supervisor calls
+ComfyUI's `/interrupt` endpoint before failing, so the GPU is released and a
+Resume render is not queued behind an orphaned prompt still running from the old
+job. The sequence error names the failing shot, mode, quality and length, the film
+project records the failure, and the Films page reloads and selects that project so
+**Resume render** (which reuses every finished shot, the score and narration) is one
+click away. A timed-out shot is retried once on Resume; if it fails again, check
+for competing GPU consumers (hardware-accelerated browsers, an Ollama/LM Studio
+model loaded in VRAM) or start with Standard quality for the first scripted film.
+
 ## 9. The quality path: LTX-2.5 DFR
 
 **In plain terms.** There are two ways to render video. The standard path is the

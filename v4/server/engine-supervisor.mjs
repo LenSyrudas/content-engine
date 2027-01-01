@@ -196,10 +196,27 @@ export function createEngineSupervisor({
     return payload.prompt_id;
   }
 
+  // Ask ComfyUI to stop the currently executing prompt. Used when a shot times out or is
+  // cancelled so the GPU is freed and a Resume render is not queued behind an orphaned workflow.
+  async function interrupt() {
+    if (!running || !port) return { interrupted: false };
+    try {
+      const response = await fetchImpl(`http://127.0.0.1:${port}/interrupt`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+      });
+      return { interrupted: response.ok };
+    } catch {
+      return { interrupted: false };
+    }
+  }
+
   async function waitForPrompt(promptId, { timeoutMs = 30 * 60 * 1000, intervalMs = 1000, signal } = {}) {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
-      if (signal?.aborted) throw Object.assign(new Error('Generation cancelled.'), { name: 'AbortError' });
+      if (signal?.aborted) {
+        await interrupt();
+        throw Object.assign(new Error('Generation cancelled.'), { name: 'AbortError' });
+      }
       const response = await fetchImpl(`http://127.0.0.1:${port}/history/${encodeURIComponent(promptId)}`);
       if (response.ok) {
         const history = await response.json();
@@ -214,7 +231,8 @@ export function createEngineSupervisor({
       }
       await sleep(intervalMs);
     }
-    throw new Error(`Generation timed out after ${Math.round(timeoutMs / 1000)}s (prompt ${promptId}).`);
+    await interrupt();
+    throw new Error(`Generation timed out after ${Math.round(timeoutMs / 1000)}s (prompt ${promptId}). The engine prompt was interrupted so Resume render can retry this shot.`);
   }
 
   async function runPrompt(prompt, options = {}) {
@@ -223,5 +241,5 @@ export function createEngineSupervisor({
     return { promptId, record };
   }
 
-  return { start, stop, state, setLowVram, submitPrompt, waitForPrompt, runPrompt, endpointReady };
+  return { start, stop, state, setLowVram, submitPrompt, waitForPrompt, runPrompt, interrupt, endpointReady };
 }

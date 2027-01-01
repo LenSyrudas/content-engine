@@ -321,6 +321,22 @@ Project: `a-lighthouse-keeper-opens-the-lantern-b3e3f690` under `%LOCALAPPDATA%\
   (the pipeline pieces are identical to the verified planner path; the user can test via Write
   script → Render film).
 
+## Phase 4.9 status (shot timeout + recovery — alpha.24)
+
+- **Scaled shot timeouts.** `shotTimeoutMs(shot)` in `v4/server/scene.mjs` replaces the fixed 45 min
+  per-shot timeout: Standard 5/10/15 s → 45/60/75 min; DFR → 90/120/150 min; DFR+48 → 120/150/180 min.
+  `shot.timeoutMs` or `CONTENT_ENGINE_SHOT_TIMEOUT_MINUTES` overrides.
+- **Interrupt on timeout/cancel.** `engine-supervisor.mjs` gained `interrupt()` (`POST /interrupt`
+  on the loopback ComfyUI). `waitForPrompt` interrupts before throwing on timeout or abort, so a
+  timed-out prompt is not left occupying the GPU ahead of a Resume render.
+- **Actionable failures.** `runSequence` wraps shot errors as
+  `Shot N/M "id" (mode[, quality][, Ns]) failed: …`; the Films page error banner adds a Resume hint,
+  reloads projects on failure and selects the failed project so **Resume render** is immediately
+  visible.
+- **Tests.** New `scene.test.mjs` checks for timeout scaling/env override and wrapped failure
+  context; `engine-supervisor.test.mjs` extended fake engine with `/interrupt` + slow prompt and
+  verifies timeout triggers exactly one interrupt. **75 v4 tests pass.**
+
 ## Tests
 
 ```

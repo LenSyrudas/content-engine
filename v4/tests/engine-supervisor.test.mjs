@@ -12,6 +12,7 @@ const FAKE_ENGINE = `import json, sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT = int(sys.argv[sys.argv.index('--port') + 1])
+INTERRUPTED = 0
 
 class Handler(BaseHTTPRequestHandler):
     def _json(self, status, body):
@@ -26,17 +27,30 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == '/system_stats':
             self._json(200, {'system': {'comfyui_version': '0.48.2'}, 'devices': []})
             return
+        if self.path == '/interrupted':
+            self._json(200, {'count': INTERRUPTED})
+            return
         if self.path.startswith('/history/'):
             prompt_id = self.path.rsplit('/', 1)[-1]
+            if prompt_id == 'slow-prompt-1':
+                self._json(200, {})
+                return
             self._json(200, {prompt_id: {'status': {'status_str': 'success', 'completed': True, 'messages': []}, 'outputs': {'10': {'images': [{'filename': 'frame_00001_.png', 'subfolder': '', 'type': 'output'}]}}}})
             return
         self._json(404, {'error': 'not found'})
 
     def do_POST(self):
+        global INTERRUPTED
+        if self.path == '/interrupt':
+            INTERRUPTED += 1
+            self._json(200, {'ok': True})
+            return
         if self.path == '/prompt':
             length = int(self.headers.get('Content-Length', 0))
             data = json.loads(self.rfile.read(length))
-            self._json(200, {'prompt_id': 'fake-prompt-1', 'number': 1, 'node_errors': {}, 'received_nodes': len(data.get('prompt', {}))})
+            text = json.dumps(data.get('prompt', {}))
+            prompt_id = 'slow-prompt-1' if 'SlowNode' in text else 'fake-prompt-1'
+            self._json(200, {'prompt_id': prompt_id, 'number': 1, 'node_errors': {}, 'received_nodes': len(data.get('prompt', {}))})
             return
         self._json(404, {'error': 'not found'})
 
@@ -69,6 +83,13 @@ test('engine supervisor boots the hidden engine on an app-owned loopback port, r
   const result = await supervisor.runPrompt({ '1': { class_type: 'FakeNode', inputs: {} } }, { timeoutMs: 10000, intervalMs: 100 });
   assert.equal(result.promptId, 'fake-prompt-1');
   assert.equal(result.record.outputs['10'].images[0].filename, 'frame_00001_.png');
+
+  // A timed-out prompt is interrupted so the GPU is freed and a Resume does not queue behind it.
+  const slowId = await supervisor.submitPrompt({ '1': { class_type: 'SlowNode', inputs: {} } });
+  assert.equal(slowId, 'slow-prompt-1');
+  await assert.rejects(() => supervisor.waitForPrompt(slowId, { timeoutMs: 160, intervalMs: 40 }), /timed out.*interrupted/i);
+  const interrupted = await (await fetch(`http://127.0.0.1:${started.port}/interrupted`)).json();
+  assert.equal(interrupted.count, 1);
 
   const stopped = await supervisor.stop();
   assert.equal(stopped.running, false);

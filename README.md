@@ -8,7 +8,7 @@ and exports a web MP4, a ProRes 422 HQ master, captions and a SHA-256 delivery m
 
 **Whitepaper:** [docs/WHITEPAPER.md](docs/WHITEPAPER.md) · [PDF](docs/Content-Engine-v4-Whitepaper.pdf) — the architecture, model choices, pipeline, verification record and honest limitations.
 
-> Status: **v4.0.0-alpha.23** (prerelease). Phases 1–2 (film pipeline) and the packaged desktop app
+> Status: **v4.0.0-alpha.24** (prerelease). Phases 1–2 (film pipeline) and the packaged desktop app
 > are verified on an AMD RX 9070 XT (ROCm 7.2.1, Windows 11); alpha.15 added the official LTX-2.5 DFR
 > high-quality pipeline (optional 48 fps temporal upscale) and resumable long-form rendering;
 > alpha.16 adds the **offline kit** (all models + runtime wheelhouse + engine source in one portable
@@ -22,18 +22,20 @@ and exports a web MP4, a ProRes 422 HQ master, captions and a SHA-256 delivery m
 > interpreter is now cached in `%LOCALAPPDATA%\ContentEngineV4\v4\base-python\3.12` at startup,
 > with a fallback in the installer); alpha.23 turns written screenplays into **cinematic multi-shot
 > films** (establishing → action → reaction coverage per scene, dialogue split across shots,
-> per-character Kokoro voices, and shot-list rebuilds without re-running the writer). Desktop smoke
-> tests also pass on the build machine. The previous stable v3.9.13 release remains on GitHub
-> Releases.
+> per-character Kokoro voices, and shot-list rebuilds without re-running the writer); alpha.24 makes
+> shot timeouts scale with clip length and DFR quality, interrupts a timed-out engine prompt so
+> Resume render is not queued behind it, reports which shot/mode/quality failed, and selects the
+> failed project so **Resume render** is one click away. Desktop smoke tests also pass on the build
+> machine. The previous stable v3.9.13 release remains on GitHub Releases.
 
 ## Download & run (packaged app)
 
 Prebuilt Windows artifacts are attached to the latest v4 prerelease on
 [GitHub Releases](https://github.com/LenSyrudas/content-engine/releases):
 
-- **`ContentEngine-4.0.0-alpha.23.exe`** — portable app. Double-click; no install step.
-- **`ContentEngine-Setup-4.0.0-alpha.23.exe`** — NSIS installer (Start Menu / Desktop shortcut).
-- `SHA256SUMS-v4.0.0-alpha.23.txt` — checksums for both artifacts.
+- **`ContentEngine-4.0.0-alpha.24.exe`** — portable app. Double-click; no install step.
+- **`ContentEngine-Setup-4.0.0-alpha.24.exe`** — NSIS installer (Start Menu / Desktop shortcut).
+- `SHA256SUMS-v4.0.0-alpha.24.txt` — checksums for both artifacts.
 
 The app is unsigned (`Unknown Publisher` warning → More info → Run anyway). Both packages bundle
 the UI, the v4 local API, the hidden engine launcher and the bundled Python 3.12 base runtime
@@ -139,14 +141,23 @@ rather than dropped.
   project.json checkpointed after every shot.
 - **Resume**: if a long render fails or is stopped, open the project and click **Resume render** —
   finished shots (matched by a shot fingerprint), the score and narration are reused, and only the
-  remaining shots are rendered (or `POST /api/v4/film { projectId, resume: true }`).
+  remaining shots are rendered (or `POST /api/v4/film { projectId, resume: true }`). A failed render
+  reloads the project list and selects the failed project automatically.
+- **Shot timeouts (alpha.24)**: a timed-out shot interrupts the ComfyUI prompt (freeing the GPU so
+  Resume render can retry cleanly) and names the failing shot, mode, quality and length. Standard
+  timeouts are 45 min for a 5 s shot, 60 min for 10 s and 75 min for 15 s; DFR gets 90/120/150 min
+  and DFR+48 gets 120/150/180 min. Override all shots with
+  `CONTENT_ENGINE_SHOT_TIMEOUT_MINUTES=<minutes>`. If a shot does not finish, close other GPU apps
+  (browsers with hardware acceleration, Ollama/LM Studio with a model loaded), keep the writer
+  model's bundled runtime (it is stopped automatically before rendering), and use Standard quality
+  for the first full film test.
 
 ### Offline kit — use on another PC with no internet
 
 On the machine that already has the models/runtime installed (extract the source zip to get the script):
 
 ```powershell
-node v4\scripts\export-offline.mjs --out "E:\ContentEngineOffline" --packs all --exe "C:\path\to\ContentEngine-4.0.0-alpha.23.exe"
+node v4\scripts\export-offline.mjs --out "E:\ContentEngineOffline" --packs all --exe "C:\path\to\ContentEngine-4.0.0-alpha.24.exe"
 ```
 
 With every optional pack installed this produces one ready-to-copy folder (~71 GB, needs `E:` free
@@ -256,7 +267,7 @@ python scripts\render_whitepaper.py   # regenerate docs\Content-Engine-v4-Whitep
 Packaged smoke test against the built artifacts:
 
 ```powershell
-node tests\desktop_smoke.mjs "release\ContentEngine-4.0.0-alpha.23.exe"
+node tests\desktop_smoke.mjs "release\ContentEngine-4.0.0-alpha.24.exe"
 node tests\desktop_smoke.mjs "release\build-4.0.0-alpha.19-<pid>\win-unpacked\Content Engine.exe"
 ```
 

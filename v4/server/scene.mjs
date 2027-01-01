@@ -24,6 +24,21 @@ const isVideoFile = (file) => /\.(mp4|mov|mkv|webm)$/i.test(file.filename);
 const isImageFile = (file) => /\.(png|jpe?g|webp)$/i.test(file.filename);
 const safeSegment = (value) => String(value || 'shot').replace(/[^a-zA-Z0-9_-]/g, '_');
 
+// Per-shot generation timeout. Standard LTX-2.5 5 s shots take ~8 min on an RX 9070 XT, so the
+// baseline keeps a wide safety margin; longer clips and the heavier DFR / DFR+48 fps graphs get
+// proportionally more time. Override for all shots with CONTENT_ENGINE_SHOT_TIMEOUT_MINUTES.
+export function shotTimeoutMs(shot = {}, env = process.env) {
+  const explicit = Number(shot.timeoutMs);
+  if (Number.isFinite(explicit) && explicit > 0) return explicit;
+  const overrideMinutes = Number(env.CONTENT_ENGINE_SHOT_TIMEOUT_MINUTES);
+  if (Number.isFinite(overrideMinutes) && overrideMinutes > 0) return Math.round(overrideMinutes * 60 * 1000);
+  const seconds = Math.max(1, Number(shot.seconds) || 5);
+  const blocks = Math.max(1, Math.ceil(seconds / 5));
+  const quality = String(shot.quality || 'standard');
+  const minutes = quality === 'dfr48' ? 90 + 30 * blocks : quality === 'dfr' ? 60 + 30 * blocks : 30 + 15 * blocks;
+  return minutes * 60 * 1000;
+}
+
 function frameDimensions(width, height) {
   return { width: Math.max(256, Math.round(width / 16) * 16), height: Math.max(256, Math.round(height / 16) * 16) };
 }
@@ -171,7 +186,7 @@ export async function runShot({ supervisor, store, shot, previousFinalFrame = nu
         seed, filenamePrefix, videoCfg: shot.videoCfg, audioCfg: shot.audioCfg, fps: shot.fps, firstFrameStrength: shot.firstFrameStrength,
       });
     }
-    const result = await supervisor.runPrompt(rendered.graph, { timeoutMs: Number(shot.timeoutMs || 45 * 60 * 1000) });
+    const result = await supervisor.runPrompt(rendered.graph, { timeoutMs: shotTimeoutMs(shot) });
     const files = outputFilesFromRecord(result.record);
     const videoFile = files.find(isVideoFile);
     let videoPath = null;
@@ -261,10 +276,16 @@ export async function runSequence({
     }
     chainIntact = false;
     onStage?.({ stage: 'sequence', shotIndex: index, shotId: shot.id, message: `Shot ${index + 1}/${shots.length} (${shot.mode || 'i2v'}${shot.quality && shot.quality !== 'standard' ? ` · ${shot.quality}` : ''})…` });
-    const result = await runShot({
-      supervisor, store, shot, previousFinalFrame, frameDir, lastFrameExtractor: extractor,
-      onStage: (event) => onStage?.({ ...event, shotIndex: index, shotId: shot.id }),
-    });
+    let result;
+    try {
+      result = await runShot({
+        supervisor, store, shot, previousFinalFrame, frameDir, lastFrameExtractor: extractor,
+        onStage: (event) => onStage?.({ ...event, shotIndex: index, shotId: shot.id }),
+      });
+    } catch (error) {
+      const detail = [shot.mode || 'i2v', shot.quality && shot.quality !== 'standard' ? shot.quality : null, shot.seconds ? `${shot.seconds}s` : null].filter(Boolean).join(', ');
+      throw new Error(`Shot ${index + 1}/${shots.length} "${shot.id}" (${detail}) failed: ${error.message}`, { cause: error });
+    }
     results.push(result);
     previousFinalFrame = result.finalFramePath;
     await onShot?.({ shot, result, reused: false, index });
